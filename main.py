@@ -2310,6 +2310,7 @@ _TEAM_ERROR_STATUS = {
     "INVALID_TITLE": 400,
     "LAB_NOT_CONFIGURED": 400,
     "TEAM_LIMIT_REACHED": 403,
+    "JOIN_CLOSED": 403,
     "TEAM_NOT_FOUND": 404,
     "ALREADY_IN_TEAM": 409,
     "TEAM_FULL": 409,
@@ -2367,6 +2368,9 @@ def join_lab_teams(request: Request, course_id: str, lab_id: str):
         raise HTTPException(status_code=502, detail="TEAMS_UNAVAILABLE")
 
     my_team = registry.find_member_team(teams, username)
+    # After join.closes-at nobody creates or joins a team; a member still
+    # repairs access to their own (same rule as an individual lab).
+    closed = not _lab_window(course_info, lab_config).accepts_new_repos()
 
     return {
         "course_id": course_id,
@@ -2376,8 +2380,10 @@ def join_lab_teams(request: Request, course_id: str, lab_id: str):
         "username": username,
         "size_max": team_config.size_max,
         "count_max": team_config.count_max,
+        "closed": closed,
         "can_create": (
             my_team is None
+            and not closed
             and (team_config.count_max is None or len(teams) < team_config.count_max)
         ),
         "my_team": my_team.slug if my_team else None,
@@ -2444,6 +2450,7 @@ def create_join_team(request: Request, course_id: str, lab_id: str, body: Create
         mode=lab_config.get("repo-provisioning", "template"),
         teachers=_course_teachers(course_info),
         team_config=team_config,
+        accept_new=_lab_window(course_info, lab_config).accepts_new_repos(),
     )
     return _team_action_response(result)
 
@@ -2471,6 +2478,7 @@ def join_join_team(request: Request, course_id: str, lab_id: str, slug: str):
         mode=lab_config.get("repo-provisioning", "template"),
         teachers=_course_teachers(course_info),
         team_config=team_config,
+        accept_new=_lab_window(course_info, lab_config).accepts_new_repos(),
     )
     return _team_action_response(result)
 

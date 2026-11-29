@@ -50,6 +50,8 @@ DESCRIPTION_MAX_LENGTH = 200
 # Space, em dash (U+2014), space.
 DESCRIPTION_SEPARATOR = " — "
 
+JOIN_CLOSED_MESSAGE = "Приём в команды закрыт: срок прошёл. Обратитесь к преподавателю"
+
 
 # ---------------------------------------------------------------------------
 # Lab configuration
@@ -510,15 +512,23 @@ class TeamRegistry:
         mode: str = "template",
         teachers: tuple[str, ...] | list[str] = (),
         team_config: TeamConfig | None = None,
+        accept_new: bool = True,
     ) -> TeamActionResult:
         """
         Create a team repository and make its creator a collaborator (§7.3).
+
+        `accept_new=False` (the lab is past join.closes-at) refuses outright:
+        no new repository is created after the deadline, as for an
+        individual lab.
 
         The whole sequence runs under the lab's lock and re-reads the team
         list with fresh=True inside it, so two students cannot take the same
         number or the same title. `lab_key` must be the lab's canonical
         config key - see lab_lock.
         """
+        if not accept_new:
+            return _error("JOIN_CLOSED", JOIN_CLOSED_MESSAGE)
+
         config = team_config or TeamConfig()
 
         try:
@@ -626,10 +636,14 @@ class TeamRegistry:
         mode: str = "template",
         teachers: tuple[str, ...] | list[str] = (),
         team_config: TeamConfig | None = None,
+        accept_new: bool = True,
     ) -> TeamActionResult:
         """
         Add a student to an existing team, or repair their access to the team
         they are already in (§7.4).
+
+        `accept_new=False` (the lab is past join.closes-at) still repairs a
+        member's access to their own team, but lets nobody new in.
 
         The repository name is always assembled by the server from the lab's
         prefix and a slug matching TEAM_SLUG_RE - a repository name is never
@@ -659,6 +673,8 @@ class TeamRegistry:
                 )
 
             already_in_this_team = current is not None
+            if not already_in_this_team and not accept_new:
+                return _error("JOIN_CLOSED", JOIN_CLOSED_MESSAGE)
             if not already_in_this_team:
                 # `current is None` only means "not found in the rosters we
                 # could read". Any unreadable roster may be the student's own,

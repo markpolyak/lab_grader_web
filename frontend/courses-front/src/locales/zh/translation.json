@@ -235,6 +235,7 @@
       "creating": "正在创建…",
       "creationClosed": "已停止创建新小组，请加入已有小组。",
       "creationClosedLimit": "小组数量已达上限（{{count}}），请加入已有小组。",
+      "joinClosed": "组队截止时间已过：无法再创建或加入团队。如果您错过了，请联系老师。",
       "myTeamTitle": "您的小组",
       "openRepository": "打开小组仓库",
       "memberHint": "如果没有收到仓库邀请或邀请已过期，请点击“恢复访问”重新发送。",

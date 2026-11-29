@@ -232,6 +232,7 @@
       "creating": "Creating…",
       "creationClosed": "Creating new teams is closed. Join one of the existing teams.",
       "creationClosedLimit": "The maximum number of teams ({{count}}) has been reached. Join one of the existing teams.",
+      "joinClosed": "The deadline for joining teams has passed: you can no longer create or join a team. If you missed it, contact your teacher.",
       "myTeamTitle": "Your team",
       "openRepository": "Open the team repository",
       "memberHint": "If the repository invitation never arrived or has expired, press “Restore access” and it will be sent again.",

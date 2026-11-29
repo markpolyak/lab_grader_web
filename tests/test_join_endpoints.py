@@ -1362,3 +1362,79 @@ class TestSecretJoinCallback:
         resp = main_module.join_callback(mock_request, code="abc", state=state, error=None)
 
         assert resp.headers["location"].startswith("https://front.example.com/join/test-course/1?")
+
+
+class TestTeamLabAfterClosesAt:
+    """
+    After join.closes-at a team lab, like an individual one, creates no new
+    repository and lets nobody new in - only a member repairs access to their
+    own team.
+    """
+
+    @pytest.fixture
+    def closed_team_config(self, team_course_config):
+        team_course_config["labs"]["1"]["team"]["count-max"] = 5
+        team_course_config["labs"]["1"]["join"] = {"closes-at": PAST}
+        return team_course_config
+
+    @responses.activate
+    def test_no_team_is_created(self, closed_team_config):
+        _team_repo_responses()
+        body = main_module.CreateTeamRequest(title="Моржи")
+
+        with patch("main.get_course_by_id", return_value=closed_team_config):
+            response = main_module.create_join_team(
+                _session_request("dave"), "test-course", "1", body,
+            )
+
+        assert response.status_code == 403
+        assert json.loads(response.body)["detail"] == "JOIN_CLOSED"
+        assert not [call for call in responses.calls if call.request.method != "GET"]
+
+    @responses.activate
+    def test_nobody_new_joins_a_team(self, closed_team_config):
+        _team_repo_responses()
+
+        with patch("main.get_course_by_id", return_value=closed_team_config):
+            response = main_module.join_join_team(
+                _session_request("dave"), "test-course", "1", "team-1",
+            )
+
+        assert response.status_code == 403
+        assert json.loads(response.body)["detail"] == "JOIN_CLOSED"
+        assert not [call for call in responses.calls if call.request.method != "GET"]
+
+    @responses.activate
+    def test_a_member_repairs_access_to_their_team(self, closed_team_config):
+        _team_repo_responses()
+        repo = "https://api.github.com/repos/test-org/test-task1-team-2"
+        responses.add(responses.GET, repo, status=200)
+        responses.add(responses.GET, f"{repo}/collaborators/student1", status=204)
+
+        with patch("main.get_course_by_id", return_value=closed_team_config):
+            data = main_module.join_join_team(
+                _session_request("student1"), "test-course", "1", "team-2",
+            )
+
+        assert data["status"] == "ok"
+
+    @responses.activate
+    def test_team_list_says_joining_is_closed(self, closed_team_config):
+        _team_repo_responses()
+
+        with patch("main.get_course_by_id", return_value=closed_team_config):
+            data = main_module.join_lab_teams(_session_request("dave"), "test-course", "1")
+
+        assert data["closed"] is True
+        assert data["can_create"] is False
+
+    @responses.activate
+    def test_before_closes_at_nothing_changes(self, closed_team_config):
+        closed_team_config["labs"]["1"]["join"] = {"closes-at": FUTURE}
+        _team_repo_responses()
+
+        with patch("main.get_course_by_id", return_value=closed_team_config):
+            data = main_module.join_lab_teams(_session_request("dave"), "test-course", "1")
+
+        assert data["closed"] is False
+        assert data["can_create"] is True
