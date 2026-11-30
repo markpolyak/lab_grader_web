@@ -349,10 +349,12 @@ export function JoinLab() {
                   sizeMin={teamsData.size_min}
                   myTeam={teamsData.my_team}
                   busySlug={busySlug}
+                  closed={Boolean(teamsData.closed)}
                   onJoin={handleJoin}
                 />
                 <CreateTeamForm
                   canCreate={teamsData.can_create}
+                  closed={Boolean(teamsData.closed)}
                   countMax={teamsData.count_max}
                   isBusy={isCreating}
                   onCreate={handleCreate}
