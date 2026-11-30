@@ -41,7 +41,9 @@ export const ERROR_TRANSLATION_KEYS = {
   join_not_found: "join.errors.notFound",
   join_not_configured: "join.errors.notConfigured",
   rate_limit: "join.errors.rateLimit",
-  request_timeout: "join.errors.githubUnavailable",
+  // Сервер не ответил вовремя. Это не обязательно сбой: действие могло
+  // выполниться, поэтому текст предлагает обновить страницу, а не повторить.
+  request_timeout: "join.errors.requestTimeout",
   unknown: "join.errors.unknown",
 };
 

@@ -178,6 +178,7 @@
       "invitationFailed": "The repository invitation could not be sent. Try later or contact the teacher.",
       "rateLimit": "GitHub temporarily limited requests or invitations. Please try again later.",
       "githubUnavailable": "GitHub could not be reached. Check the connection and try again.",
+      "requestTimeout": "The server did not answer in time. Reload the page: if you were creating or joining a team, it may already be done.",
       "invalidRepositoryLink": "The server returned an invalid repository link. Start again.",
       "templateMustBePrivate": "The template repository is misconfigured. Contact the teacher.",
       "forkTimeout": "GitHub is still creating the repository. Refresh the page in a minute.",

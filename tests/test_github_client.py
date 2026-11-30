@@ -427,6 +427,31 @@ class TestGitHubClientListOrgRepos:
         assert call.call_count == 1
 
 
+class TestGitHubClientLookupRepo:
+    """lookup_repo tells a missing repository apart from a failed request."""
+
+    @responses.activate
+    def test_existing_repo_is_returned(self):
+        responses.add(
+            responses.GET, "https://api.github.com/repos/test-org/r",
+            json={"name": "r", "description": "d"}, status=200,
+        )
+        assert GitHubClient("t").lookup_repo("test-org", "r") == {"name": "r", "description": "d"}
+
+    @responses.activate
+    def test_missing_repo_is_none(self):
+        responses.add(responses.GET, "https://api.github.com/repos/test-org/r", status=404)
+        assert GitHubClient("t").lookup_repo("test-org", "r") is None
+
+    @responses.activate
+    def test_other_failure_raises(self):
+        import requests
+
+        responses.add(responses.GET, "https://api.github.com/repos/test-org/r", status=502)
+        with pytest.raises(requests.HTTPError):
+            GitHubClient("t").lookup_repo("test-org", "r")
+
+
 class TestGitHubClientGetFileContent:
     """Tests for get_file_content method (used by bulk grading)."""
 

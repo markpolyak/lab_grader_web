@@ -5,6 +5,7 @@ Covers repository discovery, student matching by full name, the shared
 grading decision, the background job store and the orchestrator.
 """
 import pytest
+import requests
 import threading
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
@@ -993,10 +994,11 @@ class TestRunBulkGradingTeamLab:
         """teams: {slug: (description, [members])}"""
         client = MagicMock()
         prefix = "os-task1"
-        client.list_org_repos.return_value = [
-            {"name": f"{prefix}-{slug}", "description": description}
+        repos = {
+            f"{prefix}-{slug}": {"name": f"{prefix}-{slug}", "description": description}
             for slug, (description, _members) in teams.items()
-        ]
+        }
+        client.lookup_repo.side_effect = lambda org, repo: repos.get(repo)
         rosters = {
             f"{prefix}-{slug}": [
                 {"login": login, "permissions": {"push": True, "admin": False}}
@@ -1147,7 +1149,7 @@ class TestRunBulkGradingTeamLab:
     def test_unavailable_teams_fail_the_job(self, bulk_setup):
         setup = self._team_setup(bulk_setup)
         client = MagicMock()
-        client.list_org_repos.return_value = None
+        client.lookup_repo.side_effect = requests.ConnectionError("unavailable")
         job = _job()
         _run(job, setup, github_client=client)
 

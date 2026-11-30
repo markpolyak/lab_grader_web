@@ -11,6 +11,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
+import requests
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -156,9 +157,16 @@ class FakeGitHub:
         self.org_repo_calls = 0
         self.roster_calls = 0
 
-    def list_org_repos(self, org):
-        self.org_repo_calls += 1
-        return self.repos
+    def lookup_repo(self, org, repo):
+        # Сбор команд всегда начинается с team-1: столько раз и собирали список
+        if repo.endswith("-team-1"):
+            self.org_repo_calls += 1
+        if self.repos is None:
+            raise requests.ConnectionError("organization unavailable")
+        for item in self.repos:
+            if item.get("name", "").casefold() == repo.casefold():
+                return item
+        return None
 
     def list_collaborators(self, org, repo, affiliation="direct"):
         self.roster_calls += 1
@@ -870,6 +878,71 @@ class TestMembershipDefinition:
         assert provisioner.calls[0]["force_invite"] is False
 
 
+class TestTeamDiscoveryByName:
+    """Teams are found by probing {prefix}-team-N, not by listing the organization."""
+
+    def test_a_gap_shorter_than_a_batch_is_crossed(self):
+        github = FakeGitHub(repos=[
+            _repo("os-task5-team-1"), _repo("os-task5-team-4"), _repo("os-task5-team-12"),
+        ])
+        teams = TeamRegistry(github).list_teams("o", "os-task5")
+        assert [team.number for team in teams] == [1, 4, 12]
+
+    def test_a_whole_batch_without_teams_ends_the_search(self):
+        from grading.teams import TEAM_PROBE_BATCH
+
+        far = TEAM_PROBE_BATCH * 2 + 1
+        github = FakeGitHub(repos=[_repo("os-task5-team-1"), _repo(f"os-task5-team-{far}")])
+        teams = TeamRegistry(github).list_teams("o", "os-task5")
+        assert [team.number for team in teams] == [1]
+
+    def test_a_failed_probe_is_not_taken_for_a_missing_team(self):
+        """Otherwise a team that failed to load would hand out its number again."""
+        github = FakeGitHub(repos=[_repo("os-task5-team-1"), _repo("os-task5-team-2")])
+        original = github.lookup_repo
+
+        def flaky(org, repo):
+            if repo == "os-task5-team-2":
+                raise requests.HTTPError("502")
+            return original(org, repo)
+
+        github.lookup_repo = flaky
+        assert TeamRegistry(github).list_teams("o", "os-task5") is None
+
+    def test_concurrent_cached_reads_share_one_collection(self):
+        import threading
+
+        github = FakeGitHub(repos=[_repo("os-task5-team-1")])
+        original = github.lookup_repo
+        started = threading.Event()
+        release = threading.Event()
+
+        def slow(org, repo):
+            if repo.endswith("-team-1"):
+                started.set()
+                release.wait(5)
+            return original(org, repo)
+
+        github.lookup_repo = slow
+        results = []
+        threads = [
+            threading.Thread(target=lambda: results.append(
+                TeamRegistry(github).list_teams("o", "os-task5")
+            ))
+            for _ in range(5)
+        ]
+        for thread in threads:
+            thread.start()
+        started.wait(5)
+        release.set()
+        for thread in threads:
+            thread.join(5)
+
+        assert len(results) == 5
+        assert all([team.slug for team in teams] == ["team-1"] for teams in results)
+        assert github.org_repo_calls == 1
+
+
 class TestNetworkFailureWhileListing:
     """
     Сетевая ошибка при сборе команд отвечает тем же None, что и недоступный
@@ -882,10 +955,10 @@ class TestNetworkFailureWhileListing:
 
         github = FakeGitHub(repos=[_repo("os-task5-team-1", "Пингвины")])
 
-        def boom(org):
+        def boom(org, repo):
             raise requests.exceptions.ReadTimeout("read timed out")
 
-        github.list_org_repos = boom
+        github.lookup_repo = boom
 
         assert TeamRegistry(github).list_teams("test-org", "os-task5") is None
 

@@ -16,6 +16,7 @@ import time
 from unittest.mock import patch
 from urllib.parse import urlparse, parse_qs
 
+import re
 import pytest
 import responses
 from fastapi import HTTPException
@@ -533,18 +534,37 @@ def _session_request(username="student1", course_id="test-course", lab_id="1"):
     return request
 
 
+
+def _register_team_repos(repos, org="test-org", prefix="test-task1", status=None):
+    """
+    Answer GET /repos/{org}/{prefix}-team-N the way GitHub does: the repository
+    for a known name, 404 otherwise (teams are found by name, not by listing
+    the organization). With `status`, every such request fails with it.
+    """
+    by_name = {repo["name"].casefold(): repo for repo in repos}
+
+    def callback(request):
+        if status is not None:
+            return (status, {}, json.dumps({"message": "error"}))
+        name = request.url.split("?", 1)[0].rsplit("/", 1)[-1]
+        repo = by_name.get(name.casefold())
+        if repo is None:
+            return (404, {}, json.dumps({"message": "Not Found"}))
+        return (200, {}, json.dumps(repo))
+
+    responses.add_callback(
+        responses.GET,
+        re.compile(rf"^https://api\.github\.com/repos/{re.escape(org)}/{re.escape(prefix)}-team-\d+$"),
+        callback=callback,
+        content_type="application/json",
+    )
+
 def _team_repo_responses(org="test-org", prefix="test-task1"):
     """Register org repos plus a roster for two teams."""
-    responses.add(
-        responses.GET,
-        f"https://api.github.com/orgs/{org}/repos",
-        json=[
-            {"name": f"{prefix}-team-1", "description": "Пингвины — учим планировщик"},
-            {"name": f"{prefix}-team-2", "description": "Тюлени"},
-            {"name": f"{prefix}-student9", "description": "личный репозиторий"},
-        ],
-        status=200,
-    )
+    _register_team_repos([
+        {"name": f"{prefix}-team-1", "description": "Пингвины — учим планировщик"},
+        {"name": f"{prefix}-team-2", "description": "Тюлени"},
+    ], org=org, prefix=prefix)
     responses.add(
         responses.GET,
         f"https://api.github.com/repos/{org}/{prefix}-team-1/collaborators",
@@ -655,7 +675,7 @@ class TestJoinLabTeams:
 
     @responses.activate
     def test_unavailable_org_repos_return_502(self, team_course_config):
-        responses.add(responses.GET, "https://api.github.com/orgs/test-org/repos", status=500)
+        _register_team_repos([], status=500)
         with patch("main.get_course_by_id", return_value=team_course_config):
             with pytest.raises(HTTPException) as exc_info:
                 main_module.join_lab_teams(_session_request(), "test-course", "1")
@@ -705,7 +725,6 @@ class TestJoinLabTeams:
 def _created_team_responses(username="dave", org="test-org", prefix="test-task1", slug="team-3"):
     """GitHub calls made while creating a team from a template."""
     repo = f"{prefix}-{slug}"
-    responses.add(responses.GET, f"https://api.github.com/repos/{org}/{repo}", status=404)
     responses.add(
         responses.POST,
         f"https://api.github.com/repos/{org}/os-task1-template/generate",
@@ -833,7 +852,6 @@ class TestJoinJoinTeam:
     """POST /join/{course}/{lab}/teams/{slug}/join."""
 
     def _access_responses(self, org="test-org", repo="test-task1-team-1", username="dave"):
-        responses.add(responses.GET, f"https://api.github.com/repos/{org}/{repo}", status=200)
         responses.add(
             responses.GET,
             f"https://api.github.com/repos/{org}/{repo}/collaborators/{username}",
@@ -900,9 +918,6 @@ class TestJoinJoinTeam:
     def test_own_team_repairs_access(self, team_course_config):
         """The "restore access" button re-issues a stale invitation."""
         _team_repo_responses()
-        responses.add(
-            responses.GET, "https://api.github.com/repos/test-org/test-task1-team-2", status=200,
-        )
         responses.add(
             responses.GET,
             "https://api.github.com/repos/test-org/test-task1-team-2/collaborators/student1",
@@ -977,12 +992,6 @@ class TestLabKeyCanonicalization:
         import grading.teams as teams_module
 
         _team_repo_responses()
-        responses.add(
-            responses.GET,
-            "https://api.github.com/repos/test-org/test-task1-team-1",
-            json={"name": "test-task1-team-1"},
-            status=200,
-        )
         responses.add(
             responses.GET,
             "https://api.github.com/repos/test-org/test-task1-team-1/collaborators/dave",

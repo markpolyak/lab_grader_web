@@ -148,6 +148,15 @@ export function JoinLab() {
       });
   }, [courseId, labId]);
 
+  // «Повторить»: сброс ошибки переводит страницу в состояние загрузки, чтобы
+  // было видно, что запрос ушёл.
+  const retryTeams = () => {
+    setActionError(null);
+    setTeamsError(null);
+    setTeamsData(null);
+    reloadTeams();
+  };
+
   useEffect(() => {
     if (!teamEnabled) return;
     let isCurrentRequest = true;
@@ -301,7 +310,9 @@ export function JoinLab() {
               </ErrorPanel>
             )}
 
-            {actionError && (
+            {/* Ошибка действия, совпавшая с ошибкой перезагрузки списка после
+                него, выводится один раз - панелью с кнопкой «Повторить». */}
+            {actionError && !(view === "error" && actionError === teamsError) && (
               <ErrorPanel role="alert">
                 <strong>{t("join.errorTitle")}</strong>
                 <span>{translatedError(actionError)}</span>
@@ -330,7 +341,7 @@ export function JoinLab() {
                   <strong>{t("join.errorTitle")}</strong>
                   <span>{translatedError(teamsError)}</span>
                 </ErrorPanel>
-                <ActionButton type="button" onClick={() => reloadTeams()}>
+                <ActionButton type="button" onClick={retryTeams}>
                   {t("join.team.retry")}
                 </ActionButton>
               </>

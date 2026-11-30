@@ -1,5 +1,9 @@
 export const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || "http://localhost:8000";
 const JOIN_REQUEST_TIMEOUT_MS = 10000;
+// Запросы командной лабораторной ждут дольше: создание команды - это форк
+// шаблона и ожидание, пока GitHub его подготовит (десятки секунд), а оборванный
+// по таймауту запрос всё равно выполняется на сервере до конца.
+const JOIN_TEAMS_REQUEST_TIMEOUT_MS = 60000;
 
 // Публичные данные для страницы создания репозитория. Сам OAuth намеренно не
 // выполняется через fetch: браузер должен перейти на github.com и вернуться
@@ -113,7 +117,7 @@ const teamErrorCode = (status, detail) => {
 
 const requestJoinTeams = async (url, options = {}) => {
   const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), JOIN_REQUEST_TIMEOUT_MS);
+  const timeoutId = setTimeout(() => controller.abort(), JOIN_TEAMS_REQUEST_TIMEOUT_MS);
   let response;
   try {
     response = await fetch(url, {

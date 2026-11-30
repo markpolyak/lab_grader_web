@@ -22,6 +22,7 @@ import re
 import requests
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from enum import Enum
 
@@ -39,6 +40,17 @@ TEAM_SLUG_RE = re.compile(r"^team-\d+$")
 # group of 30 students opening the picker page at once then costs one set of
 # GitHub requests instead of thirty.
 TEAMS_CACHE_TTL_SECONDS = 30
+
+# Team repositories are found by name, {github-prefix}-team-{N}, in batches of
+# TEAM_PROBE_BATCH numbers checked in parallel; collection stops after a batch
+# with no team at all. Listing the whole organization instead costs one request
+# per 100 repositories (9 requests and up to half a minute for an organization
+# of 800). next_team_number reuses the smallest free number, so a gap only
+# appears when a team repository is deleted by hand, and a gap of
+# TEAM_PROBE_BATCH numbers or more hides the teams behind it.
+TEAM_PROBE_BATCH = 10
+# Parallel GitHub requests while collecting teams (probes, then rosters).
+TEAM_COLLECT_WORKERS = TEAM_PROBE_BATCH
 
 # Title/description limits (docs/TEAM_ASSIGNMENTS_PLAN.md §3.4). The composed
 # string stays well below GitHub's 350-character limit on `description`.
@@ -261,6 +273,15 @@ _cache_lock = threading.Lock()
 _lab_locks: dict[tuple[str, str], threading.Lock] = {}
 _lab_locks_mutex = threading.Lock()
 
+# One collection at a time per (org, prefix) for cached reads: a group opening
+# the picker together waits for one collection instead of starting thirty.
+_collect_locks: dict[tuple[str, str], threading.Lock] = {}
+
+
+def _collect_lock(org: str, github_prefix: str) -> threading.Lock:
+    with _cache_lock:
+        return _collect_locks.setdefault((org, github_prefix), threading.Lock())
+
 
 def lab_lock(course_id: str, lab_key: str) -> threading.Lock:
     """
@@ -287,6 +308,7 @@ def reset_teams_state() -> None:
     """Drop every cached team list and lock (used by tests)."""
     with _cache_lock:
         _teams_cache.clear()
+        _collect_locks.clear()
     with _lab_locks_mutex:
         _lab_locks.clear()
 
@@ -331,7 +353,9 @@ class TeamRegistry:
         """
         Collect the teams of one lab from the organization's repositories.
 
-        Costs 1 (paginated) request for the organization plus 2 per team.
+        Costs about one request per team number (found by name in parallel
+        batches, see TEAM_PROBE_BATCH) plus 2 per team, independent of the
+        size of the organization.
 
         Args:
             org: GitHub organization owning student repositories
@@ -344,11 +368,25 @@ class TeamRegistry:
             Teams ordered by number, or None if the organization's repository
             list is unavailable
         """
-        if not fresh:
+        if fresh:
+            return self._collect_teams_safely(org, github_prefix, teachers)
+
+        cached = self.cached_teams(org, github_prefix)
+        if cached is not None:
+            return cached
+        with _collect_lock(org, github_prefix):
+            # Пока ждали, список мог собрать соседний запрос
             cached = self.cached_teams(org, github_prefix)
             if cached is not None:
                 return cached
+            return self._collect_teams_safely(org, github_prefix, teachers)
 
+    def _collect_teams_safely(
+        self,
+        org: str,
+        github_prefix: str,
+        teachers: tuple[str, ...] | list[str] = (),
+    ) -> list[TeamInfo] | None:
         try:
             return self._collect_teams(org, github_prefix, teachers)
         except requests.RequestException as e:
@@ -366,23 +404,40 @@ class TeamRegistry:
         teachers: tuple[str, ...] | list[str] = (),
     ) -> list[TeamInfo] | None:
         """Сбор команд без обработки сетевых ошибок - см. list_teams()."""
-        repos = self.github.list_org_repos(org)
-        if repos is None:
-            logger.error(f"Could not list repositories of {org} to collect teams")
-            return None
-
         pattern = re.compile(rf"^{re.escape(github_prefix)}-(team-(\d+))$")
         excluded = {str(name).casefold() for name in (teachers or ())}
 
-        teams: list[TeamInfo] = []
-        for repo in repos:
-            name = repo.get("name", "")
-            match = pattern.match(name)
-            if not match:
-                continue
+        # Составы найденных команд читаются, пока проверяется следующая пачка
+        # номеров: последняя пачка всегда пустая, и ждать её отдельно незачем.
+        with ThreadPoolExecutor(max_workers=TEAM_COLLECT_WORKERS * 2) as pool:
+            matched: list[tuple[dict, re.Match, object]] = []
+            start = 1
+            while True:
+                names = [
+                    f"{github_prefix}-team-{number}"
+                    for number in range(start, start + TEAM_PROBE_BATCH)
+                ]
+                found = [
+                    repo for repo in pool.map(lambda name: self.github.lookup_repo(org, name), names)
+                    if repo is not None
+                ]
+                if not found:
+                    break
+                for repo in found:
+                    # GitHub отдаёт каноническое имя: регистр в запросе мог отличаться
+                    match = pattern.match(repo.get("name", ""))
+                    if match:
+                        roster = pool.submit(self._read_roster, org, repo["name"], excluded)
+                        matched.append((repo, match, roster))
+                start += TEAM_PROBE_BATCH
 
+            rosters = [roster.result() for _repo, _match, roster in matched]
+            matched = [(repo, match) for repo, match, _roster in matched]
+
+        teams: list[TeamInfo] = []
+        for (repo, match), (members, pending, expired, unknown) in zip(matched, rosters):
+            name = repo["name"]
             title, description = parse_description(repo.get("description"))
-            members, pending, expired, unknown = self._read_roster(org, name, excluded)
             teams.append(TeamInfo(
                 slug=match.group(1),
                 number=int(match.group(2)),
