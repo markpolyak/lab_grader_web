@@ -10,6 +10,7 @@ import {
   resolveJoinView,
   resolveSecretJoinView,
   shouldShowJoinAction,
+  teamBelowMinimum,
   validateTeamForm,
 } from "./state.js";
 
@@ -272,4 +273,14 @@ test("момент открытия показывается читаемо, а 
   assert.equal(formatMoment(null), null);
   assert.equal(formatMoment("не дата"), null);
   assert.equal(typeof formatMoment("2026-10-15T10:00:00+03:00", "ru"), "string");
+});
+
+
+test("teamBelowMinimum: считаются только принявшие приглашение", () => {
+  const team = { members: ["a", "b"], pending: ["c"] };
+  assert.deepEqual(teamBelowMinimum(team, 4), { min: 4, members: 2, pending: 1 });
+  assert.equal(teamBelowMinimum(team, 2), null);
+  assert.equal(teamBelowMinimum(team, null), null);
+  assert.equal(teamBelowMinimum({ ...team, members_unknown: true }, 4), null);
+  assert.deepEqual(teamBelowMinimum({ members: [] }, 1), { min: 1, members: 0, pending: 0 });
 });

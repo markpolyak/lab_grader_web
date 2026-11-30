@@ -1362,3 +1362,14 @@ class TestSecretJoinCallback:
         resp = main_module.join_callback(mock_request, code="abc", state=state, error=None)
 
         assert resp.headers["location"].startswith("https://front.example.com/join/test-course/1?")
+
+
+@responses.activate
+def test_team_list_reports_size_min(team_course_config):
+    team_course_config["labs"]["1"]["team"]["size-min"] = 2
+    _team_repo_responses()
+
+    with patch("main.get_course_by_id", return_value=team_course_config):
+        data = main_module.join_lab_teams(_session_request("dave"), "test-course", "1")
+
+    assert data["size_min"] == 2

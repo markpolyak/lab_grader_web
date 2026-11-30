@@ -31,6 +31,7 @@ from grading.teams import (
     is_team_lab,
     parse_description,
     parse_team_config,
+    team_too_small_message,
     reset_teams_state,
 )
 
@@ -900,3 +901,50 @@ class TestNetworkFailureWhileListing:
         github.list_collaborators = boom
 
         assert TeamRegistry(github).list_teams("test-org", "os-task5") is None
+
+
+class TestSizeMin:
+    """team.size-min: only accepted members count toward it."""
+
+    def test_parsed(self):
+        assert parse_team_config({"team": {"size-min": 3}}) == TeamConfig(size_min=3)
+
+    def test_zero_is_rejected(self):
+        with pytest.raises(TeamConfigError) as exc:
+            parse_team_config({"team": {"size-min": 0}})
+        assert "size-min" in str(exc.value)
+
+    def test_above_size_max_is_rejected(self):
+        with pytest.raises(TeamConfigError) as exc:
+            parse_team_config({"team": {"size-min": 5, "size-max": 4}})
+        assert "size-min" in str(exc.value)
+
+    def test_equal_to_size_max_is_allowed(self):
+        assert parse_team_config({"team": {"size-min": 4, "size-max": 4}}).size_min == 4
+
+    def _team(self, members, pending=()):
+        return TeamInfo(
+            slug="team-1", number=1, repo_name="lab-team-1", repo_url="u",
+            title="Пингвины", members=list(members), pending=list(pending),
+        )
+
+    def test_without_size_min_any_team_is_graded(self):
+        assert team_too_small_message(self._team(["a"]), TeamConfig()) is None
+        assert team_too_small_message(self._team(["a"]), None) is None
+
+    def test_enough_accepted_members(self):
+        config = TeamConfig(size_min=2)
+        assert team_too_small_message(self._team(["a", "b"], ["c"]), config) is None
+
+    def test_pending_invitations_do_not_count(self):
+        message = team_too_small_message(self._team(["a", "b"], ["c", "d"]), TeamConfig(size_min=4))
+
+        assert "Пингвины" in message
+        assert "приглашение в репозиторий: 2" in message
+        assert "не меньше 4" in message
+        assert "не приняли приглашение: 2" in message
+
+    def test_no_pending_part_without_pending(self):
+        message = team_too_small_message(self._team(["a"]), TeamConfig(size_min=2))
+
+        assert "не приняли" not in message

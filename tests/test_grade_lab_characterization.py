@@ -757,6 +757,29 @@ class TestGradeLabTeamLab:
         mock_gspread['worksheet'].update_cell.assert_not_called()
 
     @responses.activate
+    def test_team_below_size_min_is_not_graded(
+        self, team_course_config, mock_gspread, mock_service_account_creds, mock_request
+    ):
+        team_course_config["labs"]["1"]["team"]["size-min"] = 3
+        org = team_course_config["github"]["organization"]
+        self._team_responses(org, "test-task1-team-1")  # testuser and mate
+
+        from main import grade_lab, GradeRequest
+        from fastapi import HTTPException
+
+        with patch("main.get_course_by_id", return_value=team_course_config):
+            with pytest.raises(HTTPException) as exc_info:
+                grade_lab(
+                    mock_request, "test-course", "group1", "ЛР1",
+                    GradeRequest(github="testuser"),
+                )
+
+        assert exc_info.value.status_code == 400
+        assert "не меньше 3" in exc_info.value.detail
+        mock_gspread['worksheet'].update_cell.assert_not_called()
+        assert not any("/commits" in call.request.url for call in responses.calls)
+
+    @responses.activate
     def test_unavailable_teams_return_502(
         self, team_course_config, mock_gspread, mock_service_account_creds, mock_request
     ):

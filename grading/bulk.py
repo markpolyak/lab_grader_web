@@ -1001,8 +1001,9 @@ def _plan_teams(
         some team's roster could not be read - in both cases a student without
         a team cannot be told apart from one whose team is simply unreadable
     """
-    from .teams import TeamRegistry
+    from .teams import TeamRegistry, parse_team_config, team_too_small_message
 
+    team_config = parse_team_config(lab_config)
     registry = TeamRegistry(github_client)
     teams = registry.list_teams(
         org,
@@ -1036,6 +1037,18 @@ def _plan_teams(
                 student_name=target.student_name,
                 github=target.username,
                 message="Студент не состоит ни в одной команде этой лабораторной работы",
+            ))
+            continue
+
+        too_small = team_too_small_message(team, team_config)
+        if too_small:
+            job.results.append(BulkResult(
+                status="error",
+                student_name=target.student_name,
+                github=target.username,
+                repo=team.repo_name,
+                message=too_small,
+                team=team.title or team.slug,
             ))
             continue
 

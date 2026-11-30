@@ -73,6 +73,7 @@ from grading import (
     TeamRegistry,
     is_team_lab,
     parse_team_config,
+    team_too_small_message,
     JoinConfigError,
     JoinWindow,
     STATE_CLOSED,
@@ -1449,6 +1450,10 @@ def grade_lab(request: Request, course_id: str, group_id: str, lab_id: str, grad
                     status_code=404,
                     detail="Вы ещё не состоите в команде для этой лабораторной работы",
                 )
+            too_small = team_too_small_message(team, parse_team_config(lab_config_dict))
+            if too_small:
+                logger.info(f"Team {team.slug} of '{username}' is below team.size-min")
+                raise HTTPException(status_code=400, detail=too_small)
             team_repo_name = team.repo_name
             logger.info(f"Grading team repository {org}/{team_repo_name} for '{username}'")
 
@@ -2044,6 +2049,7 @@ def join_lab_info(request: Request, course_id: str, lab_id: str):
         "team": {
             "enabled": team_config is not None,
             "size_max": team_config.size_max if team_config else None,
+            "size_min": team_config.size_min if team_config else None,
             "count_max": team_config.count_max if team_config else None,
             "teams_count": teams_count,
         },
@@ -2375,6 +2381,7 @@ def join_lab_teams(request: Request, course_id: str, lab_id: str):
         "lab_short_name": lab_config.get("short-name", lab_id),
         "username": username,
         "size_max": team_config.size_max,
+        "size_min": team_config.size_min,
         "count_max": team_config.count_max,
         "can_create": (
             my_team is None

@@ -209,6 +209,10 @@
     "team": {
       "badge": "小组作业",
       "limits": "每组最多 {{size}} 人，最多 {{count}} 个小组。",
+      "minimum": "每组最少 {{min}} 人，仅计算已接受仓库邀请的成员。",
+      "belowMin": "最少成员：{{min}}，当前成员：{{members}}",
+      "belowMinPending": "，未接受邀请：{{count}}",
+      "belowMinNote": "。在已接受邀请的成员达到最少人数之前，团队作业不会被评分。",
       "noLimit": "不限",
       "landing": "使用 GitHub 登录后即可查看本实验的小组，加入其中一个或创建自己的小组。",
       "loading": "正在加载小组列表…",

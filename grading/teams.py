@@ -65,6 +65,7 @@ class TeamConfig:
     """Parsed `team` section of a lab config."""
     size_max: int | None = None   # Max members per team, None = unlimited
     count_max: int | None = None  # Max teams per lab, None = unlimited
+    size_min: int | None = None   # Min accepted members for grading, None = none
 
 
 def is_team_lab(lab_config: dict | None) -> bool:
@@ -110,10 +111,20 @@ def parse_team_config(lab_config: dict) -> TeamConfig | None:
     if not isinstance(raw, dict):
         raise TeamConfigError("Секция team лабораторной работы должна быть словарём")
 
-    return TeamConfig(
+    config = TeamConfig(
         size_max=_positive_int(raw, "size-max"),
         count_max=_positive_int(raw, "count-max"),
+        size_min=_positive_int(raw, "size-min"),
     )
+    if (
+        config.size_min is not None
+        and config.size_max is not None
+        and config.size_min > config.size_max
+    ):
+        raise TeamConfigError(
+            f"team.size-min ({config.size_min}) больше team.size-max ({config.size_max})"
+        )
+    return config
 
 
 # ---------------------------------------------------------------------------
@@ -224,6 +235,33 @@ class TeamInfo:
         return any(
             login.casefold() == target for login in (*self.members, *self.pending)
         )
+
+
+def team_too_small_message(team: TeamInfo, config: TeamConfig | None) -> str | None:
+    """
+    Why a team cannot be graded yet, or None when it can.
+
+    Only accepted members count toward team.size-min: a pending invitation
+    holds a place (size-max) but is nobody working on the lab yet. Pending
+    ones are named separately so the team sees who still has to accept.
+    """
+    if config is None or config.size_min is None:
+        return None
+    accepted = len(team.members)
+    if accepted >= config.size_min:
+        return None
+    name = team.title or team.slug
+    message = (
+        f"В команде «{name}» участников, принявших приглашение в репозиторий: {accepted}, "
+        f"а нужно не меньше {config.size_min}"
+    )
+    if team.pending:
+        message += f" (ещё не приняли приглашение: {len(team.pending)})"
+    return (
+        message
+        + ". Оценка не выставляется, пока участников меньше минимума: недостающие "
+        "вступают в команду по ссылке на лабораторную работу и принимают приглашение на GitHub"
+    )
 
 
 class TeamActionStatus(Enum):

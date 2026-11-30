@@ -11,10 +11,11 @@ import {
   TeamMembers,
   TeamName,
 } from "./styled";
+import { TeamMinimumHint } from "./TeamMinimumHint";
 import { getSafeRepositoryUrl } from "./state";
 
 
-export function MyTeamCard({ team, sizeMax, isBusy, onRepairAccess }) {
+export function MyTeamCard({ team, sizeMax, sizeMin, isBusy, onRepairAccess }) {
   const { t } = useTranslation();
   const repositoryUrl = getSafeRepositoryUrl(team.repo_url);
 
@@ -30,6 +31,8 @@ export function MyTeamCard({ team, sizeMax, isBusy, onRepairAccess }) {
       </TeamHeader>
 
       {team.description && <FieldHint>{team.description}</FieldHint>}
+
+      <TeamMinimumHint team={team} sizeMin={sizeMin} />
 
       <TeamMembers>
         {team.members.map((login) => (

@@ -206,6 +206,10 @@
     "team": {
       "badge": "Team assignment",
       "limits": "Maximum team members: {{size}}. Maximum teams: {{count}}.",
+      "minimum": "Minimum team members: {{min}}. Only members who accepted the repository invitation count.",
+      "belowMin": "Minimum members: {{min}}, in the team now: {{members}}",
+      "belowMinPending": ", invitation not accepted: {{count}}",
+      "belowMinNote": ". The team's work is not graded until enough members have accepted the invitation.",
       "noLimit": "unlimited",
       "landing": "Sign in with GitHub to see this lab's teams and join one of them, or create your own.",
       "loading": "Loading the list of teams…",

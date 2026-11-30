@@ -291,6 +291,9 @@ export function JoinLab() {
                     })}
                   </Description>
                 )}
+                {lab.team.size_min ? (
+                  <Description>{t("join.team.minimum", { min: lab.team.size_min })}</Description>
+                ) : null}
               </>
             )}
 
@@ -343,6 +346,7 @@ export function JoinLab() {
                 <TeamList
                   teams={teamsData.teams}
                   sizeMax={teamsData.size_max}
+                  sizeMin={teamsData.size_min}
                   myTeam={teamsData.my_team}
                   busySlug={busySlug}
                   onJoin={handleJoin}
@@ -362,6 +366,7 @@ export function JoinLab() {
                 <MyTeamCard
                   team={myTeam}
                   sizeMax={teamsData.size_max}
+                  sizeMin={teamsData.size_min}
                   isBusy={busySlug === myTeam.slug}
                   onRepairAccess={() => handleJoin(myTeam.slug)}
                 />

@@ -191,3 +191,15 @@ export function resolveSecretJoinView({ lab, loadError }) {
   if (!lab) return "loading";
   return lab.join_state === "closed" ? "closed" : "open";
 }
+
+
+// Сколько участников не хватает до team.size-min. Учитываются только
+// принявшие приглашение (как при проверке, grading/teams.py
+// team_too_small_message); непринятые приглашения показываются отдельно.
+// null - минимума нет, состав неизвестен или минимум набран.
+export function teamBelowMinimum(team, sizeMin) {
+  if (!sizeMin || !team || team.members_unknown) return null;
+  const members = (team.members ?? []).length;
+  if (members >= sizeMin) return null;
+  return { min: sizeMin, members, pending: (team.pending ?? []).length };
+}

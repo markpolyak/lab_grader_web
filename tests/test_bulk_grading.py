@@ -1056,6 +1056,30 @@ class TestRunBulkGradingTeamLab:
         assert job.results[1].status == "updated"
         assert _written_cells(setup["worksheet"]) == [("D4", "v")]
 
+    def test_team_below_size_min_is_not_graded(self, bulk_setup):
+        """team.size-min counts accepted members only; nothing is written."""
+        setup = self._team_setup(bulk_setup)
+        setup["lab_config"]["team"] = {"size-min": 3}
+        client = self._github_client({"team-1": ("Пингвины", ["alice", "bob"])})
+        grader = _passing_grader()
+        job = _job()
+        _run(job, setup, grader=grader, github_client=client)
+
+        assert [r.status for r in job.results] == ["error", "error"]
+        assert all("не меньше 3" in r.message for r in job.results)
+        assert [r.team for r in job.results] == ["Пингвины", "Пингвины"]
+        assert grader.check_repository.call_count == 0
+        assert _written_cells(setup["worksheet"]) == []
+
+    def test_team_at_size_min_is_graded(self, bulk_setup):
+        setup = self._team_setup(bulk_setup)
+        setup["lab_config"]["team"] = {"size-min": 2}
+        client = self._github_client({"team-1": ("Пингвины", ["alice", "bob"])})
+        job = _job()
+        _run(job, setup, github_client=client)
+
+        assert [r.status for r in job.results] == ["updated", "updated"]
+
     def test_student_without_a_team_is_reported(self, bulk_setup):
         setup = self._team_setup(bulk_setup)
         client = self._github_client({"team-1": ("Пингвины", ["alice"])})
