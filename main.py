@@ -1728,7 +1728,9 @@ def _set_join_session_cookie(response: Response, username: str, course_id: str, 
         httponly=True,
         samesite="lax",
         max_age=JOIN_SESSION_MAX_AGE,
-        path="/join",
+        # "/", не "/join": за обратным прокси браузер обращается к API по
+        # /api/v1/join/..., и cookie с path=/join к этим запросам не прикладывается.
+        path="/",
         secure=False,
     )
 

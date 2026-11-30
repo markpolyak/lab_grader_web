@@ -413,7 +413,8 @@ class TestJoinCallback:
         assert "join_session=" in cookie
         assert "HttpOnly" in cookie
         assert "SameSite=lax" in cookie.replace("samesite", "SameSite")
-        assert "Path=/join" in cookie
+        # Path=/: за прокси API живёт под /api/v1/join/..., а не под /join/...
+        assert "Path=/;" in cookie or cookie.endswith("Path=/")
         assert f"Max-Age={main_module.JOIN_SESSION_MAX_AGE}" in cookie
         assert main_module.JOIN_SESSION_MAX_AGE == 1800
 
