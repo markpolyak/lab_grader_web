@@ -565,6 +565,12 @@ def _team_repo_responses(org="test-org", prefix="test-task1"):
         {"name": f"{prefix}-team-1", "description": "Пингвины — учим планировщик"},
         {"name": f"{prefix}-team-2", "description": "Тюлени"},
     ], org=org, prefix=prefix)
+    # Студенты - не участники организации
+    responses.add(
+        responses.GET,
+        re.compile(rf"^https://api\.github\.com/orgs/{re.escape(org)}/memberships/[^/]+$"),
+        status=404,
+    )
     responses.add(
         responses.GET,
         f"https://api.github.com/repos/{org}/{prefix}-team-1/collaborators",
@@ -672,6 +678,29 @@ class TestJoinLabTeams:
             main_module.join_lab_teams(_session_request(), "test-course", "1")
 
         assert len(responses.calls) == calls_after_first
+
+    @responses.activate
+    def test_a_teacher_sees_the_list_but_cannot_create(self, team_course_config):
+        team_course_config["github"]["teachers"] = ["teacher9"]
+        _team_repo_responses()
+        with patch("main.get_course_by_id", return_value=team_course_config):
+            data = main_module.join_lab_teams(_session_request("teacher9"), "test-course", "1")
+
+        assert data["is_staff"] is True
+        assert data["can_create"] is False
+        assert [team["slug"] for team in data["teams"]] == ["team-1", "team-2"]
+
+    @responses.activate
+    def test_a_teacher_joining_gets_403(self, team_course_config):
+        team_course_config["github"]["teachers"] = ["teacher9"]
+        _team_repo_responses()
+        with patch("main.get_course_by_id", return_value=team_course_config):
+            response = main_module.join_join_team(
+                _session_request("teacher9"), "test-course", "1", "team-1",
+            )
+
+        assert response.status_code == 403
+        assert json.loads(response.body)["detail"] == "TEACHER_NOT_IN_TEAMS"
 
     @responses.activate
     def test_unavailable_org_repos_return_502(self, team_course_config):
@@ -871,6 +900,13 @@ class TestJoinJoinTeam:
     def test_joins_a_team(self, team_course_config):
         _team_repo_responses()
         self._access_responses()
+        # Состав, перечитанный после вступления, уже содержит приглашение
+        responses.add(
+            responses.GET,
+            "https://api.github.com/repos/test-org/test-task1-team-1/invitations",
+            json=[{"id": 1, "invitee": {"login": "carol"}}, {"id": 2, "invitee": {"login": "dave"}}],
+            status=200,
+        )
 
         with patch("main.get_course_by_id", return_value=team_course_config):
             data = main_module.join_join_team(

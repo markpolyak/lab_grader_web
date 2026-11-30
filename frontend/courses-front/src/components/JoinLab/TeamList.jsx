@@ -18,7 +18,7 @@ import {
 // GitHub, и именно по ним студент узнаёт команду своих однокурсников. ФИО не
 // показываются - сценарий /join не знает группу студента и не открывает
 // Google Таблицу.
-export function TeamList({ teams, sizeMax, myTeam, busySlug, onJoin }) {
+export function TeamList({ teams, sizeMax, myTeam, busySlug, readOnly, onJoin }) {
   const { t } = useTranslation();
 
   if (!teams.length) {
@@ -30,7 +30,8 @@ export function TeamList({ teams, sizeMax, myTeam, busySlug, onJoin }) {
       {teams.map((team) => {
         const isMine = team.slug === myTeam;
         const disabled =
-          Boolean(myTeam) || team.is_full || team.members_unknown || Boolean(busySlug);
+          Boolean(myTeam) || Boolean(readOnly) || team.is_full || team.members_unknown ||
+          Boolean(busySlug);
 
         return (
           <TeamCard key={team.slug} $mine={isMine}>
