@@ -178,7 +178,7 @@ labs:
 (показать список → дождаться выбора), поэтому после подтверждения username заводится короткая
 сессия студента.
 
-- Cookie `join_session`: `HttpOnly`, `SameSite=Lax`, `path=/join`, `max_age=1800`.
+- Cookie `join_session`: `HttpOnly`, `SameSite=Lax`, `path=/`, `max_age=1800`.
 - Значение — подписанный тем же `TimestampSigner` (`main.py:143`) base64-JSON
   `{"username": ..., "course_id": ..., "lab_id": ...}`, по образцу `_build_join_state` /
   `_parse_join_state`.
@@ -635,7 +635,7 @@ def list_collaborators(self, org, repo, affiliation="direct") -> list[dict] | No
 
 **Этап 2. Сессия студента**
 - [ ] Колбэк OAuth для командной лабы выставляет `join_session` и не создаёт репозиторий.
-- [ ] Cookie `HttpOnly`, `SameSite=Lax`, `path=/join`, срок 30 минут.
+- [ ] Cookie `HttpOnly`, `SameSite=Lax`, `path=/`, срок 30 минут.
 - [ ] Командные эндпоинты берут username только из cookie; подделанное тело запроса игнорируется.
 - [ ] Cookie, полученная для другой лабы или курса, отклоняется с `401`.
 
