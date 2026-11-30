@@ -353,7 +353,15 @@ export function JoinLab() {
             {view === "picker" && (
               <>
                 <SectionTitle>{t("join.team.pickTitle")}</SectionTitle>
-                <Description>{t("join.team.pickDescription")}</Description>
+                {/* Преподаватель и владелец организации видят список, но в
+                    составы команд не попадают - кнопки для них неактивны. */}
+                {teamsData.is_staff ? (
+                  <ErrorPanel role="status">
+                    <span>{t("join.team.staffNotice", { username: teamsData.username })}</span>
+                  </ErrorPanel>
+                ) : (
+                  <Description>{t("join.team.pickDescription")}</Description>
+                )}
                 <TeamList
                   teams={teamsData.teams}
                   sizeMax={teamsData.size_max}
@@ -361,15 +369,18 @@ export function JoinLab() {
                   myTeam={teamsData.my_team}
                   busySlug={busySlug}
                   closed={Boolean(teamsData.closed)}
+                  readOnly={Boolean(teamsData.is_staff)}
                   onJoin={handleJoin}
                 />
-                <CreateTeamForm
-                  canCreate={teamsData.can_create}
-                  closed={Boolean(teamsData.closed)}
-                  countMax={teamsData.count_max}
-                  isBusy={isCreating}
-                  onCreate={handleCreate}
-                />
+                {!teamsData.is_staff && (
+                  <CreateTeamForm
+                    canCreate={teamsData.can_create}
+                    closed={Boolean(teamsData.closed)}
+                    countMax={teamsData.count_max}
+                    isBusy={isCreating}
+                    onCreate={handleCreate}
+                  />
+                )}
               </>
             )}
 

@@ -293,6 +293,16 @@ class TeamActionResult:
     error_code: str | None = None
 
 
+TEACHER_NOT_IN_TEAMS_MESSAGE = (
+    "Вы преподаватель этого курса или владелец организации и в командах не участвуете. "
+    "Чтобы проверить, как это выглядит для студента, войдите под студенческим аккаунтом"
+)
+NOT_IN_ROSTER_MESSAGE = (
+    "Доступ к репозиторию выдан, но в составе команды вы не появились. "
+    "Обратитесь к преподавателю"
+)
+
+
 def _error(code: str, message: str, team: TeamInfo | None = None) -> TeamActionResult:
     return TeamActionResult(
         status=TeamActionStatus.ERROR,
@@ -312,6 +322,10 @@ _cache_lock = threading.Lock()
 
 _lab_locks: dict[tuple[str, str], threading.Lock] = {}
 _lab_locks_mutex = threading.Lock()
+
+# Organization roles read by is_course_staff, kept as long as a team list: the
+# picker asks on every page load.
+_role_cache: dict[tuple[str, str], tuple[float, str | None]] = {}
 
 # One collection at a time per (org, prefix) for cached reads: a group opening
 # the picker together waits for one collection instead of starting thirty.
@@ -349,6 +363,7 @@ def reset_teams_state() -> None:
     with _cache_lock:
         _teams_cache.clear()
         _collect_locks.clear()
+        _role_cache.clear()
     with _lab_locks_mutex:
         _lab_locks.clear()
 
@@ -590,6 +605,62 @@ class TeamRegistry:
             number += 1
         return number
 
+    def is_course_staff(
+        self,
+        org: str,
+        username: str,
+        teachers: tuple[str, ...] | list[str] = (),
+    ) -> bool:
+        """
+        Whether `username` is kept out of every roster: a login from
+        `course.github.teachers` or an owner of the organization (see
+        _read_roster). Such a user can neither join nor create a team -
+        GitHub would report success and the roster would still not show them.
+
+        An unreadable role counts as "not staff": the roster check after the
+        action (_verify_in_roster) still catches the mismatch.
+        """
+        if username.casefold() in {str(name).casefold() for name in (teachers or ())}:
+            return True
+        key = (org, username.casefold())
+        with _cache_lock:
+            entry = _role_cache.get(key)
+        if entry is not None and time.time() - entry[0] < TEAMS_CACHE_TTL_SECONDS:
+            return entry[1] == "admin"
+        try:
+            role = self.github.get_org_role(org, username)
+        except requests.RequestException as e:
+            logger.warning(f"Could not read the role of {username} in {org}: {e}")
+            return False
+        with _cache_lock:
+            _role_cache[key] = (time.time(), role)
+        return role == "admin"
+
+    def _verify_in_roster(
+        self,
+        org: str,
+        repo_name: str,
+        username: str,
+        teachers: tuple[str, ...] | list[str] = (),
+    ) -> bool:
+        """
+        Whether the roster of `repo_name` now lists `username`, as a member or
+        an invitee. Reported success means nothing if the team page will not
+        show the student in the team: they would be invited into one team and
+        free to create another. An unreadable roster is not held against the
+        student - there is nothing to compare with.
+        """
+        excluded = {str(name).casefold() for name in (teachers or ())}
+        try:
+            members, pending, _expired, unknown = self._read_roster(org, repo_name, excluded)
+        except requests.RequestException as e:
+            logger.warning(f"Could not re-read the roster of {org}/{repo_name}: {e}")
+            return True
+        if unknown:
+            return True
+        login = username.casefold()
+        return any(name.casefold() == login for name in (*members, *pending))
+
     # -- mutations --------------------------------------------------------
 
     def create_team(
@@ -629,6 +700,9 @@ class TeamRegistry:
             clean_description = clean_team_description(description)
         except TeamTitleError as e:
             return _error("INVALID_TITLE", str(e))
+
+        if self.is_course_staff(org, username, teachers):
+            return _error("TEACHER_NOT_IN_TEAMS", TEACHER_NOT_IN_TEAMS_MESSAGE)
 
         with lab_lock(course_id, lab_key):
             teams = self.list_teams(org, github_prefix, teachers, fresh=True)
@@ -696,6 +770,11 @@ class TeamRegistry:
                     f"{resp.status_code} {resp.text[:500]}"
                 )
 
+            self.invalidate(org, github_prefix)
+            if not self._verify_in_roster(org, repo_name, username, teachers):
+                logger.error(f"{username} is missing from the roster of new team {org}/{repo_name}")
+                return _error("NOT_IN_ROSTER", NOT_IN_ROSTER_MESSAGE)
+
             team = TeamInfo(
                 slug=slug,
                 number=int(slug.removeprefix("team-")),
@@ -747,6 +826,9 @@ class TeamRegistry:
 
         if not TEAM_SLUG_RE.match(slug or ""):
             return _error("TEAM_NOT_FOUND", "Команда не найдена")
+
+        if self.is_course_staff(org, username, teachers):
+            return _error("TEACHER_NOT_IN_TEAMS", TEACHER_NOT_IN_TEAMS_MESSAGE)
 
         with lab_lock(course_id, lab_key):
             teams = self.list_teams(org, github_prefix, teachers, fresh=True)
@@ -806,6 +888,10 @@ class TeamRegistry:
                 )
 
             self.invalidate(org, github_prefix)
+            if not self._verify_in_roster(org, team.repo_name, username, teachers):
+                logger.error(f"{username} is missing from the roster of {org}/{team.repo_name} after joining")
+                return _error("NOT_IN_ROSTER", NOT_IN_ROSTER_MESSAGE, team=team)
+
             return TeamActionResult(
                 status=TeamActionStatus.OK,
                 team=team,

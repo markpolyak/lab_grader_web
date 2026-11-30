@@ -19,7 +19,7 @@ import { TeamMinimumHint } from "./TeamMinimumHint";
 // GitHub, и именно по ним студент узнаёт команду своих однокурсников. ФИО не
 // показываются - сценарий /join не знает группу студента и не открывает
 // Google Таблицу.
-export function TeamList({ teams, sizeMax, sizeMin, myTeam, busySlug, closed, onJoin }) {
+export function TeamList({ teams, sizeMax, sizeMin, myTeam, busySlug, closed, readOnly, onJoin }) {
   const { t } = useTranslation();
 
   if (!teams.length) {
@@ -31,7 +31,8 @@ export function TeamList({ teams, sizeMax, sizeMin, myTeam, busySlug, closed, on
       {teams.map((team) => {
         const isMine = team.slug === myTeam;
         const disabled =
-          Boolean(myTeam) || closed || team.is_full || team.members_unknown || Boolean(busySlug);
+          Boolean(myTeam) || closed || Boolean(readOnly) || team.is_full ||
+          team.members_unknown || Boolean(busySlug);
 
         return (
           <TeamCard key={team.slug} $mine={isMine}>

@@ -773,6 +773,22 @@ class GitHubClient:
         payload = {"sha": sha, "force": force}
         return requests.patch(url, headers=self.headers, json=payload, timeout=self.DEFAULT_TIMEOUT)
 
+    def get_org_role(self, org: str, username: str) -> str | None:
+        """
+        A user's role in an organization.
+
+        See https://docs.github.com/en/rest/orgs/members#get-organization-membership-for-a-user
+
+        Returns:
+            "admin" (owner) or "member"; None if the user is not a member or
+            the role could not be read
+        """
+        url = f"{self.BASE_URL}/orgs/{org}/memberships/{username}"
+        resp = requests.get(url, headers=self.headers, timeout=self.DEFAULT_TIMEOUT)
+        if resp.status_code != 200:
+            return None
+        return resp.json().get("role")
+
     def is_direct_collaborator(self, org: str, repo: str, username: str) -> bool:
         """
         Check whether a user already has direct collaborator access to a repository.
