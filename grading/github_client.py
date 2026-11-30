@@ -477,6 +477,31 @@ class GitHubClient:
             return None
         return resp.json()
 
+    def lookup_repo(self, owner: str, repo: str) -> dict | None:
+        """
+        Get repository details, telling a missing repository apart from a failure.
+
+        Unlike get_repo(), which answers None for both, this one is for callers
+        that decide something from absence (the team list: a team that failed
+        to load must not look like a free number).
+
+        Returns:
+            Repository dict, or None if the repository does not exist (404)
+
+        Raises:
+            requests.HTTPError: any other non-200 answer
+            requests.RequestException: network failure
+        """
+        url = f"{self.BASE_URL}/repos/{owner}/{repo}"
+        resp = requests.get(url, headers=self.headers, timeout=self.DEFAULT_TIMEOUT)
+        if resp.status_code == 404:
+            return None
+        if resp.status_code != 200:
+            raise requests.HTTPError(
+                f"GET /repos/{owner}/{repo} answered {resp.status_code}", response=resp
+            )
+        return resp.json()
+
     def update_repo(self, owner: str, repo: str, payload: dict) -> requests.Response:
         """
         Update repository settings.
