@@ -1428,7 +1428,6 @@ class TestTeamLabAfterClosesAt:
     def test_a_member_repairs_access_to_their_team(self, closed_team_config):
         _team_repo_responses()
         repo = "https://api.github.com/repos/test-org/test-task1-team-2"
-        responses.add(responses.GET, repo, status=200)
         responses.add(responses.GET, f"{repo}/collaborators/student1", status=204)
 
         with patch("main.get_course_by_id", return_value=closed_team_config):
