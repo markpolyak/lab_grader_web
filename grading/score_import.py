@@ -229,7 +229,7 @@ def detect_key(rows: list[dict]) -> str:
 
 
 def normalize_name(name: str) -> str:
-    return normalize_full_name(_INVISIBLE_RE.sub("", name or ""))
+    return normalize_full_name(name or "")
 
 
 # ---------------------------------------------------------------------------

@@ -230,6 +230,21 @@ class TestMatching:
         assert (r["status"], r["sheet"], r["cell"], r["name"], r["display"]) == (
             "ok", "4431", "E3", "Алёшин  Алексей", "10,5")
 
+    @pytest.mark.parametrize("in_file", [
+        "Зайков Фëдор Константинович",          # Latin ë (U+00EB)
+        "Зайков Фе\u0308дор Константинович",    # е + combining diaeresis
+        "Зaйкoв Федоp Kонстантинович",          # Latin a, o, p, K
+        "Зайков\u00a0Фёдор Конс\u00adтантинович",
+    ])
+    def test_lookalike_letters(self, in_file):
+        a = group("4431", [("Зайков Фёдор Константинович", "", "", "")])
+        assert statuses(plan([(1, in_file, 1)], [a])) == ["ok"]
+
+    def test_latin_name_is_not_cyrillized(self):
+        a = group("4431", [("Smith John", "", "", ""), ("Смитн Јонн", "", "", "")])
+        result = plan([(1, "smith john", 1)], [a])
+        assert statuses(result) == ["ok"] and result["results"][0]["row"] == 3
+
     def test_not_found_and_ambiguous(self):
         a = group("4431", [("Иванов Иван", "", "", "")])
         b = group("4432", [("Иванов Иван", "", "", ""), ("Петров Пётр", "", "", ""), ("Петров Пётр", "", "", "")])
