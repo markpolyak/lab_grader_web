@@ -5,6 +5,7 @@ Covers repository discovery, student matching by full name, the shared
 grading decision, the background job store and the orchestrator.
 """
 import pytest
+import requests
 import threading
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
@@ -993,10 +994,11 @@ class TestRunBulkGradingTeamLab:
         """teams: {slug: (description, [members])}"""
         client = MagicMock()
         prefix = "os-task1"
-        client.list_org_repos.return_value = [
-            {"name": f"{prefix}-{slug}", "description": description}
+        repos = {
+            f"{prefix}-{slug}": {"name": f"{prefix}-{slug}", "description": description}
             for slug, (description, _members) in teams.items()
-        ]
+        }
+        client.lookup_repo.side_effect = lambda org, repo: repos.get(repo)
         rosters = {
             f"{prefix}-{slug}": [
                 {"login": login, "permissions": {"push": True, "admin": False}}
@@ -1055,6 +1057,30 @@ class TestRunBulkGradingTeamLab:
         assert job.results[0].grade == "v@8"
         assert job.results[1].status == "updated"
         assert _written_cells(setup["worksheet"]) == [("D4", "v")]
+
+    def test_team_below_size_min_is_not_graded(self, bulk_setup):
+        """team.size-min counts accepted members only; nothing is written."""
+        setup = self._team_setup(bulk_setup)
+        setup["lab_config"]["team"] = {"size-min": 3}
+        client = self._github_client({"team-1": ("Пингвины", ["alice", "bob"])})
+        grader = _passing_grader()
+        job = _job()
+        _run(job, setup, grader=grader, github_client=client)
+
+        assert [r.status for r in job.results] == ["error", "error"]
+        assert all("не меньше 3" in r.message for r in job.results)
+        assert [r.team for r in job.results] == ["Пингвины", "Пингвины"]
+        assert grader.check_repository.call_count == 0
+        assert _written_cells(setup["worksheet"]) == []
+
+    def test_team_at_size_min_is_graded(self, bulk_setup):
+        setup = self._team_setup(bulk_setup)
+        setup["lab_config"]["team"] = {"size-min": 2}
+        client = self._github_client({"team-1": ("Пингвины", ["alice", "bob"])})
+        job = _job()
+        _run(job, setup, github_client=client)
+
+        assert [r.status for r in job.results] == ["updated", "updated"]
 
     def test_student_without_a_team_is_reported(self, bulk_setup):
         setup = self._team_setup(bulk_setup)
@@ -1147,7 +1173,7 @@ class TestRunBulkGradingTeamLab:
     def test_unavailable_teams_fail_the_job(self, bulk_setup):
         setup = self._team_setup(bulk_setup)
         client = MagicMock()
-        client.list_org_repos.return_value = None
+        client.lookup_repo.side_effect = requests.ConnectionError("unavailable")
         job = _job()
         _run(job, setup, github_client=client)
 

@@ -73,6 +73,7 @@ from grading import (
     TeamRegistry,
     is_team_lab,
     parse_team_config,
+    team_too_small_message,
     JoinConfigError,
     JoinWindow,
     STATE_CLOSED,
@@ -1449,6 +1450,10 @@ def grade_lab(request: Request, course_id: str, group_id: str, lab_id: str, grad
                     status_code=404,
                     detail="Вы ещё не состоите в команде для этой лабораторной работы",
                 )
+            too_small = team_too_small_message(team, parse_team_config(lab_config_dict))
+            if too_small:
+                logger.info(f"Team {team.slug} of '{username}' is below team.size-min")
+                raise HTTPException(status_code=400, detail=too_small)
             team_repo_name = team.repo_name
             logger.info(f"Grading team repository {org}/{team_repo_name} for '{username}'")
 
@@ -1728,7 +1733,9 @@ def _set_join_session_cookie(response: Response, username: str, course_id: str, 
         httponly=True,
         samesite="lax",
         max_age=JOIN_SESSION_MAX_AGE,
-        path="/join",
+        # "/", не "/join": за обратным прокси браузер обращается к API по
+        # /api/v1/join/..., и cookie с path=/join к этим запросам не прикладывается.
+        path="/",
         secure=False,
     )
 
@@ -2044,6 +2051,7 @@ def join_lab_info(request: Request, course_id: str, lab_id: str):
         "team": {
             "enabled": team_config is not None,
             "size_max": team_config.size_max if team_config else None,
+            "size_min": team_config.size_min if team_config else None,
             "count_max": team_config.count_max if team_config else None,
             "teams_count": teams_count,
         },
@@ -2310,6 +2318,9 @@ _TEAM_ERROR_STATUS = {
     "INVALID_TITLE": 400,
     "LAB_NOT_CONFIGURED": 400,
     "TEAM_LIMIT_REACHED": 403,
+    "JOIN_CLOSED": 403,
+    "TEACHER_NOT_IN_TEAMS": 403,
+    "NOT_IN_ROSTER": 409,
     "TEAM_NOT_FOUND": 404,
     "ALREADY_IN_TEAM": 409,
     "TEAM_FULL": 409,
@@ -2367,6 +2378,10 @@ def join_lab_teams(request: Request, course_id: str, lab_id: str):
         raise HTTPException(status_code=502, detail="TEAMS_UNAVAILABLE")
 
     my_team = registry.find_member_team(teams, username)
+    # After join.closes-at nobody creates or joins a team; a member still
+    # repairs access to their own (same rule as an individual lab).
+    closed = not _lab_window(course_info, lab_config).accepts_new_repos()
+    is_staff = registry.is_course_staff(org, username, _course_teachers(course_info))
 
     return {
         "course_id": course_id,
@@ -2375,9 +2390,16 @@ def join_lab_teams(request: Request, course_id: str, lab_id: str):
         "lab_short_name": lab_config.get("short-name", lab_id),
         "username": username,
         "size_max": team_config.size_max,
+        "size_min": team_config.size_min,
         "count_max": team_config.count_max,
+        "closed": closed,
+        # Преподаватель и владелец организации видят список, но в команды не
+        # входят: в составах их нет (TeamRegistry._read_roster).
+        "is_staff": is_staff,
         "can_create": (
             my_team is None
+            and not closed
+            and not is_staff
             and (team_config.count_max is None or len(teams) < team_config.count_max)
         ),
         "my_team": my_team.slug if my_team else None,
@@ -2444,6 +2466,7 @@ def create_join_team(request: Request, course_id: str, lab_id: str, body: Create
         mode=lab_config.get("repo-provisioning", "template"),
         teachers=_course_teachers(course_info),
         team_config=team_config,
+        accept_new=_lab_window(course_info, lab_config).accepts_new_repos(),
     )
     return _team_action_response(result)
 
@@ -2471,6 +2494,7 @@ def join_join_team(request: Request, course_id: str, lab_id: str, slug: str):
         mode=lab_config.get("repo-provisioning", "template"),
         teachers=_course_teachers(course_info),
         team_config=team_config,
+        accept_new=_lab_window(course_info, lab_config).accepts_new_repos(),
     )
     return _team_action_response(result)
 

@@ -11,6 +11,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
+import requests
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -31,6 +32,7 @@ from grading.teams import (
     is_team_lab,
     parse_description,
     parse_team_config,
+    team_too_small_message,
     reset_teams_state,
 )
 
@@ -152,13 +154,21 @@ class FakeGitHub:
         self.collaborators = collaborators or {}
         self.invitations = invitations or {}
         self.existing_repos = set()
+        self.org_roles = {}
         self.updated = []
         self.org_repo_calls = 0
         self.roster_calls = 0
 
-    def list_org_repos(self, org):
-        self.org_repo_calls += 1
-        return self.repos
+    def lookup_repo(self, org, repo):
+        # Сбор команд всегда начинается с team-1: столько раз и собирали список
+        if repo.endswith("-team-1"):
+            self.org_repo_calls += 1
+        if self.repos is None:
+            raise requests.ConnectionError("organization unavailable")
+        for item in self.repos:
+            if item.get("name", "").casefold() == repo.casefold():
+                return item
+        return None
 
     def list_collaborators(self, org, repo, affiliation="direct"):
         self.roster_calls += 1
@@ -169,6 +179,9 @@ class FakeGitHub:
 
     def repo_exists(self, org, repo):
         return repo in self.existing_repos
+
+    def get_org_role(self, org, username):
+        return self.org_roles.get(username)
 
     def update_repo(self, org, repo, payload):
         self.updated.append((repo, payload))
@@ -476,6 +489,9 @@ class FakeProvisioner:
     def __init__(self, result=None):
         self.calls = []
         self.result = result
+        # FakeGitHub, которому успешный вызов добавляет приглашение - как
+        # настоящий provision (заполняется в _registry)
+        self.github = None
 
     def provision(self, org, github_prefix, template_repo, repo_suffix,
                   mode="template", access_username=None, force_invite=False):
@@ -487,6 +503,9 @@ class FakeProvisioner:
         if self.result is not None:
             return self.result
         repo_name = f"{github_prefix}-{repo_suffix}"
+        if self.github is not None and access_username:
+            invitations = self.github.invitations.setdefault(repo_name, [])
+            invitations.append({"id": len(invitations) + 1, "invitee": {"login": access_username}})
         return ProvisionResult(
             status=ProvisionStatus.OK,
             repo_name=repo_name,
@@ -495,7 +514,10 @@ class FakeProvisioner:
 
 
 def _registry(github, provisioner=None):
-    return TeamRegistry(github, provisioner or FakeProvisioner())
+    provisioner = provisioner or FakeProvisioner()
+    if provisioner.github is None:
+        provisioner.github = github
+    return TeamRegistry(github, provisioner)
 
 
 LAB = dict(course_id="c", lab_key="5", org="test-org",
@@ -870,6 +892,163 @@ class TestMembershipDefinition:
         assert provisioner.calls[0]["force_invite"] is False
 
 
+class TestTeamDiscoveryByName:
+    """Teams are found by probing {prefix}-team-N, not by listing the organization."""
+
+    def test_a_gap_shorter_than_a_batch_is_crossed(self):
+        github = FakeGitHub(repos=[
+            _repo("os-task5-team-1"), _repo("os-task5-team-4"), _repo("os-task5-team-12"),
+        ])
+        teams = TeamRegistry(github).list_teams("o", "os-task5")
+        assert [team.number for team in teams] == [1, 4, 12]
+
+    def test_a_whole_batch_without_teams_ends_the_search(self):
+        from grading.teams import TEAM_PROBE_BATCH
+
+        far = TEAM_PROBE_BATCH * 2 + 1
+        github = FakeGitHub(repos=[_repo("os-task5-team-1"), _repo(f"os-task5-team-{far}")])
+        teams = TeamRegistry(github).list_teams("o", "os-task5")
+        assert [team.number for team in teams] == [1]
+
+    def test_a_failed_probe_is_not_taken_for_a_missing_team(self):
+        """Otherwise a team that failed to load would hand out its number again."""
+        github = FakeGitHub(repos=[_repo("os-task5-team-1"), _repo("os-task5-team-2")])
+        original = github.lookup_repo
+
+        def flaky(org, repo):
+            if repo == "os-task5-team-2":
+                raise requests.HTTPError("502")
+            return original(org, repo)
+
+        github.lookup_repo = flaky
+        assert TeamRegistry(github).list_teams("o", "os-task5") is None
+
+    def test_concurrent_cached_reads_share_one_collection(self):
+        import threading
+
+        github = FakeGitHub(repos=[_repo("os-task5-team-1")])
+        original = github.lookup_repo
+        started = threading.Event()
+        release = threading.Event()
+
+        def slow(org, repo):
+            if repo.endswith("-team-1"):
+                started.set()
+                release.wait(5)
+            return original(org, repo)
+
+        github.lookup_repo = slow
+        results = []
+        threads = [
+            threading.Thread(target=lambda: results.append(
+                TeamRegistry(github).list_teams("o", "os-task5")
+            ))
+            for _ in range(5)
+        ]
+        for thread in threads:
+            thread.start()
+        started.wait(5)
+        release.set()
+        for thread in threads:
+            thread.join(5)
+
+        assert len(results) == 5
+        assert all([team.slug for team in teams] == ["team-1"] for teams in results)
+        assert github.org_repo_calls == 1
+
+
+class TestCourseStaffAndRosterCheck:
+    """
+    Teachers and organization owners are kept out of every roster, so a join
+    or a create by them used to "succeed" without effect. They are refused up
+    front, and any action whose result the roster does not show is an error.
+    """
+
+    def _github(self):
+        return FakeGitHub(repos=[_repo("os-task5-team-1", "Пингвины")])
+
+    def test_a_teacher_from_the_course_list_cannot_join(self):
+        provisioner = FakeProvisioner()
+        result = _registry(self._github(), provisioner).join_team(
+            **LAB, username="Teacher1", slug="team-1", teachers=["Иван Петров", "teacher1"],
+        )
+        assert result.error_code == "TEACHER_NOT_IN_TEAMS"
+        assert provisioner.calls == []
+
+    def test_an_organization_owner_cannot_join(self):
+        github = self._github()
+        github.org_roles["owner1"] = "admin"
+        provisioner = FakeProvisioner()
+        result = _registry(github, provisioner).join_team(**LAB, username="owner1", slug="team-1")
+        assert result.error_code == "TEACHER_NOT_IN_TEAMS"
+        assert provisioner.calls == []
+
+    def test_an_organization_owner_cannot_create(self):
+        github = self._github()
+        github.org_roles["owner1"] = "admin"
+        provisioner = FakeProvisioner()
+        result = _registry(github, provisioner).create_team(
+            **LAB, username="owner1", title="Моржи",
+        )
+        assert result.error_code == "TEACHER_NOT_IN_TEAMS"
+        assert provisioner.calls == []
+
+    def test_an_ordinary_organization_member_joins(self):
+        github = self._github()
+        github.org_roles["dave"] = "member"
+        result = _registry(github).join_team(**LAB, username="dave", slug="team-1")
+        assert result.status == TeamActionStatus.OK
+
+    def test_an_unreadable_role_does_not_block_a_student(self):
+        github = self._github()
+
+        def boom(org, username):
+            raise requests.ConnectionError("down")
+
+        github.get_org_role = boom
+        result = _registry(github).join_team(**LAB, username="dave", slug="team-1")
+        assert result.status == TeamActionStatus.OK
+
+    def test_join_missing_from_the_roster_afterwards_is_an_error(self):
+        provisioner = FakeProvisioner()
+        provisioner.github = SimpleNamespace(invitations={})  # приглашение «теряется»
+        result = _registry(self._github(), provisioner).join_team(
+            **LAB, username="dave", slug="team-1",
+        )
+        assert result.error_code == "NOT_IN_ROSTER"
+
+    def test_create_missing_from_the_roster_afterwards_is_an_error(self):
+        provisioner = FakeProvisioner()
+        provisioner.github = SimpleNamespace(invitations={})
+        result = _registry(FakeGitHub(repos=[]), provisioner).create_team(
+            **LAB, username="dave", title="Моржи",
+        )
+        assert result.error_code == "NOT_IN_ROSTER"
+
+    def test_an_unreadable_roster_afterwards_is_not_held_against_the_student(self):
+        github = self._github()
+
+        class BreaksRosterAfterwards(FakeProvisioner):
+            def provision(self, *args, **kwargs):
+                result = super().provision(*args, **kwargs)
+                github.list_collaborators = lambda org, repo, affiliation="direct": None
+                return result
+
+        result = _registry(github, BreaksRosterAfterwards()).join_team(
+            **LAB, username="dave", slug="team-1",
+        )
+        assert result.status == TeamActionStatus.OK
+
+    def test_role_is_cached(self):
+        github = self._github()
+        calls = []
+        github.get_org_role = lambda org, username: calls.append(username) or "member"
+        registry = TeamRegistry(github)
+        registry.is_course_staff("o", "dave")
+        registry.is_course_staff("o", "Dave")
+        assert calls == ["dave"]
+
+
 class TestNetworkFailureWhileListing:
     """
     Сетевая ошибка при сборе команд отвечает тем же None, что и недоступный
@@ -882,10 +1061,10 @@ class TestNetworkFailureWhileListing:
 
         github = FakeGitHub(repos=[_repo("os-task5-team-1", "Пингвины")])
 
-        def boom(org):
+        def boom(org, repo):
             raise requests.exceptions.ReadTimeout("read timed out")
 
-        github.list_org_repos = boom
+        github.lookup_repo = boom
 
         assert TeamRegistry(github).list_teams("test-org", "os-task5") is None
 
@@ -900,3 +1079,50 @@ class TestNetworkFailureWhileListing:
         github.list_collaborators = boom
 
         assert TeamRegistry(github).list_teams("test-org", "os-task5") is None
+
+
+class TestSizeMin:
+    """team.size-min: only accepted members count toward it."""
+
+    def test_parsed(self):
+        assert parse_team_config({"team": {"size-min": 3}}) == TeamConfig(size_min=3)
+
+    def test_zero_is_rejected(self):
+        with pytest.raises(TeamConfigError) as exc:
+            parse_team_config({"team": {"size-min": 0}})
+        assert "size-min" in str(exc.value)
+
+    def test_above_size_max_is_rejected(self):
+        with pytest.raises(TeamConfigError) as exc:
+            parse_team_config({"team": {"size-min": 5, "size-max": 4}})
+        assert "size-min" in str(exc.value)
+
+    def test_equal_to_size_max_is_allowed(self):
+        assert parse_team_config({"team": {"size-min": 4, "size-max": 4}}).size_min == 4
+
+    def _team(self, members, pending=()):
+        return TeamInfo(
+            slug="team-1", number=1, repo_name="lab-team-1", repo_url="u",
+            title="Пингвины", members=list(members), pending=list(pending),
+        )
+
+    def test_without_size_min_any_team_is_graded(self):
+        assert team_too_small_message(self._team(["a"]), TeamConfig()) is None
+        assert team_too_small_message(self._team(["a"]), None) is None
+
+    def test_enough_accepted_members(self):
+        config = TeamConfig(size_min=2)
+        assert team_too_small_message(self._team(["a", "b"], ["c"]), config) is None
+
+    def test_pending_invitations_do_not_count(self):
+        message = team_too_small_message(self._team(["a", "b"], ["c", "d"]), TeamConfig(size_min=4))
+
+        assert "Пингвины" in message
+        assert "приглашение в репозиторий: 2" in message
+        assert "не меньше 4" in message
+        assert "не приняли приглашение: 2" in message
+
+    def test_no_pending_part_without_pending(self):
+        message = team_too_small_message(self._team(["a"]), TeamConfig(size_min=2))
+
+        assert "не приняли" not in message

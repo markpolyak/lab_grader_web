@@ -18,11 +18,15 @@ import {
 } from "./state";
 
 
-export function CreateTeamForm({ canCreate, countMax, isBusy, onCreate }) {
+export function CreateTeamForm({ canCreate, closed, countMax, isBusy, onCreate }) {
   const { t } = useTranslation();
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
   const [localError, setLocalError] = useState(null);
+
+  if (closed) {
+    return <FieldHint>{t("join.team.joinClosed")}</FieldHint>;
+  }
 
   if (!canCreate) {
     return (

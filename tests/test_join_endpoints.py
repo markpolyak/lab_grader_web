@@ -16,6 +16,7 @@ import time
 from unittest.mock import patch
 from urllib.parse import urlparse, parse_qs
 
+import re
 import pytest
 import responses
 from fastapi import HTTPException
@@ -413,7 +414,8 @@ class TestJoinCallback:
         assert "join_session=" in cookie
         assert "HttpOnly" in cookie
         assert "SameSite=lax" in cookie.replace("samesite", "SameSite")
-        assert "Path=/join" in cookie
+        # Path=/: за прокси API живёт под /api/v1/join/..., а не под /join/...
+        assert "Path=/;" in cookie or cookie.endswith("Path=/")
         assert f"Max-Age={main_module.JOIN_SESSION_MAX_AGE}" in cookie
         assert main_module.JOIN_SESSION_MAX_AGE == 1800
 
@@ -533,17 +535,42 @@ def _session_request(username="student1", course_id="test-course", lab_id="1"):
     return request
 
 
+
+def _register_team_repos(repos, org="test-org", prefix="test-task1", status=None):
+    """
+    Answer GET /repos/{org}/{prefix}-team-N the way GitHub does: the repository
+    for a known name, 404 otherwise (teams are found by name, not by listing
+    the organization). With `status`, every such request fails with it.
+    """
+    by_name = {repo["name"].casefold(): repo for repo in repos}
+
+    def callback(request):
+        if status is not None:
+            return (status, {}, json.dumps({"message": "error"}))
+        name = request.url.split("?", 1)[0].rsplit("/", 1)[-1]
+        repo = by_name.get(name.casefold())
+        if repo is None:
+            return (404, {}, json.dumps({"message": "Not Found"}))
+        return (200, {}, json.dumps(repo))
+
+    responses.add_callback(
+        responses.GET,
+        re.compile(rf"^https://api\.github\.com/repos/{re.escape(org)}/{re.escape(prefix)}-team-\d+$"),
+        callback=callback,
+        content_type="application/json",
+    )
+
 def _team_repo_responses(org="test-org", prefix="test-task1"):
     """Register org repos plus a roster for two teams."""
+    _register_team_repos([
+        {"name": f"{prefix}-team-1", "description": "Пингвины — учим планировщик"},
+        {"name": f"{prefix}-team-2", "description": "Тюлени"},
+    ], org=org, prefix=prefix)
+    # Студенты - не участники организации
     responses.add(
         responses.GET,
-        f"https://api.github.com/orgs/{org}/repos",
-        json=[
-            {"name": f"{prefix}-team-1", "description": "Пингвины — учим планировщик"},
-            {"name": f"{prefix}-team-2", "description": "Тюлени"},
-            {"name": f"{prefix}-student9", "description": "личный репозиторий"},
-        ],
-        status=200,
+        re.compile(rf"^https://api\.github\.com/orgs/{re.escape(org)}/memberships/[^/]+$"),
+        status=404,
     )
     responses.add(
         responses.GET,
@@ -654,8 +681,31 @@ class TestJoinLabTeams:
         assert len(responses.calls) == calls_after_first
 
     @responses.activate
+    def test_a_teacher_sees_the_list_but_cannot_create(self, team_course_config):
+        team_course_config["github"]["teachers"] = ["teacher9"]
+        _team_repo_responses()
+        with patch("main.get_course_by_id", return_value=team_course_config):
+            data = main_module.join_lab_teams(_session_request("teacher9"), "test-course", "1")
+
+        assert data["is_staff"] is True
+        assert data["can_create"] is False
+        assert [team["slug"] for team in data["teams"]] == ["team-1", "team-2"]
+
+    @responses.activate
+    def test_a_teacher_joining_gets_403(self, team_course_config):
+        team_course_config["github"]["teachers"] = ["teacher9"]
+        _team_repo_responses()
+        with patch("main.get_course_by_id", return_value=team_course_config):
+            response = main_module.join_join_team(
+                _session_request("teacher9"), "test-course", "1", "team-1",
+            )
+
+        assert response.status_code == 403
+        assert json.loads(response.body)["detail"] == "TEACHER_NOT_IN_TEAMS"
+
+    @responses.activate
     def test_unavailable_org_repos_return_502(self, team_course_config):
-        responses.add(responses.GET, "https://api.github.com/orgs/test-org/repos", status=500)
+        _register_team_repos([], status=500)
         with patch("main.get_course_by_id", return_value=team_course_config):
             with pytest.raises(HTTPException) as exc_info:
                 main_module.join_lab_teams(_session_request(), "test-course", "1")
@@ -705,7 +755,6 @@ class TestJoinLabTeams:
 def _created_team_responses(username="dave", org="test-org", prefix="test-task1", slug="team-3"):
     """GitHub calls made while creating a team from a template."""
     repo = f"{prefix}-{slug}"
-    responses.add(responses.GET, f"https://api.github.com/repos/{org}/{repo}", status=404)
     responses.add(
         responses.POST,
         f"https://api.github.com/repos/{org}/os-task1-template/generate",
@@ -833,7 +882,6 @@ class TestJoinJoinTeam:
     """POST /join/{course}/{lab}/teams/{slug}/join."""
 
     def _access_responses(self, org="test-org", repo="test-task1-team-1", username="dave"):
-        responses.add(responses.GET, f"https://api.github.com/repos/{org}/{repo}", status=200)
         responses.add(
             responses.GET,
             f"https://api.github.com/repos/{org}/{repo}/collaborators/{username}",
@@ -853,6 +901,13 @@ class TestJoinJoinTeam:
     def test_joins_a_team(self, team_course_config):
         _team_repo_responses()
         self._access_responses()
+        # Состав, перечитанный после вступления, уже содержит приглашение
+        responses.add(
+            responses.GET,
+            "https://api.github.com/repos/test-org/test-task1-team-1/invitations",
+            json=[{"id": 1, "invitee": {"login": "carol"}}, {"id": 2, "invitee": {"login": "dave"}}],
+            status=200,
+        )
 
         with patch("main.get_course_by_id", return_value=team_course_config):
             data = main_module.join_join_team(
@@ -900,9 +955,6 @@ class TestJoinJoinTeam:
     def test_own_team_repairs_access(self, team_course_config):
         """The "restore access" button re-issues a stale invitation."""
         _team_repo_responses()
-        responses.add(
-            responses.GET, "https://api.github.com/repos/test-org/test-task1-team-2", status=200,
-        )
         responses.add(
             responses.GET,
             "https://api.github.com/repos/test-org/test-task1-team-2/collaborators/student1",
@@ -977,12 +1029,6 @@ class TestLabKeyCanonicalization:
         import grading.teams as teams_module
 
         _team_repo_responses()
-        responses.add(
-            responses.GET,
-            "https://api.github.com/repos/test-org/test-task1-team-1",
-            json={"name": "test-task1-team-1"},
-            status=200,
-        )
         responses.add(
             responses.GET,
             "https://api.github.com/repos/test-org/test-task1-team-1/collaborators/dave",
@@ -1362,3 +1408,88 @@ class TestSecretJoinCallback:
         resp = main_module.join_callback(mock_request, code="abc", state=state, error=None)
 
         assert resp.headers["location"].startswith("https://front.example.com/join/test-course/1?")
+
+
+@responses.activate
+def test_team_list_reports_size_min(team_course_config):
+    team_course_config["labs"]["1"]["team"]["size-min"] = 2
+    _team_repo_responses()
+
+    with patch("main.get_course_by_id", return_value=team_course_config):
+        data = main_module.join_lab_teams(_session_request("dave"), "test-course", "1")
+
+    assert data["size_min"] == 2
+
+class TestTeamLabAfterClosesAt:
+    """
+    After join.closes-at a team lab, like an individual one, creates no new
+    repository and lets nobody new in - only a member repairs access to their
+    own team.
+    """
+
+    @pytest.fixture
+    def closed_team_config(self, team_course_config):
+        team_course_config["labs"]["1"]["team"]["count-max"] = 5
+        team_course_config["labs"]["1"]["join"] = {"closes-at": PAST}
+        return team_course_config
+
+    @responses.activate
+    def test_no_team_is_created(self, closed_team_config):
+        _team_repo_responses()
+        body = main_module.CreateTeamRequest(title="Моржи")
+
+        with patch("main.get_course_by_id", return_value=closed_team_config):
+            response = main_module.create_join_team(
+                _session_request("dave"), "test-course", "1", body,
+            )
+
+        assert response.status_code == 403
+        assert json.loads(response.body)["detail"] == "JOIN_CLOSED"
+        assert not [call for call in responses.calls if call.request.method != "GET"]
+
+    @responses.activate
+    def test_nobody_new_joins_a_team(self, closed_team_config):
+        _team_repo_responses()
+
+        with patch("main.get_course_by_id", return_value=closed_team_config):
+            response = main_module.join_join_team(
+                _session_request("dave"), "test-course", "1", "team-1",
+            )
+
+        assert response.status_code == 403
+        assert json.loads(response.body)["detail"] == "JOIN_CLOSED"
+        assert not [call for call in responses.calls if call.request.method != "GET"]
+
+    @responses.activate
+    def test_a_member_repairs_access_to_their_team(self, closed_team_config):
+        _team_repo_responses()
+        repo = "https://api.github.com/repos/test-org/test-task1-team-2"
+        responses.add(responses.GET, f"{repo}/collaborators/student1", status=204)
+
+        with patch("main.get_course_by_id", return_value=closed_team_config):
+            data = main_module.join_join_team(
+                _session_request("student1"), "test-course", "1", "team-2",
+            )
+
+        assert data["status"] == "ok"
+
+    @responses.activate
+    def test_team_list_says_joining_is_closed(self, closed_team_config):
+        _team_repo_responses()
+
+        with patch("main.get_course_by_id", return_value=closed_team_config):
+            data = main_module.join_lab_teams(_session_request("dave"), "test-course", "1")
+
+        assert data["closed"] is True
+        assert data["can_create"] is False
+
+    @responses.activate
+    def test_before_closes_at_nothing_changes(self, closed_team_config):
+        closed_team_config["labs"]["1"]["join"] = {"closes-at": FUTURE}
+        _team_repo_responses()
+
+        with patch("main.get_course_by_id", return_value=closed_team_config):
+            data = main_module.join_lab_teams(_session_request("dave"), "test-course", "1")
+
+        assert data["closed"] is False
+        assert data["can_create"] is True

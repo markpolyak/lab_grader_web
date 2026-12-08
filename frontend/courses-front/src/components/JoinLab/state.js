@@ -41,7 +41,14 @@ export const ERROR_TRANSLATION_KEYS = {
   join_not_found: "join.errors.notFound",
   join_not_configured: "join.errors.notConfigured",
   rate_limit: "join.errors.rateLimit",
-  request_timeout: "join.errors.githubUnavailable",
+  // grading/teams.py: преподаватель или владелец организации; действие
+  // выполнилось, но в составе команды студента нет
+  TEACHER_NOT_IN_TEAMS: "join.errors.teacherNotInTeams",
+  NOT_IN_ROSTER: "join.errors.notInRoster",
+
+  // Сервер не ответил вовремя. Это не обязательно сбой: действие могло
+  // выполниться, поэтому текст предлагает обновить страницу, а не повторить.
+  request_timeout: "join.errors.requestTimeout",
   unknown: "join.errors.unknown",
 };
 
@@ -190,4 +197,16 @@ export function resolveSecretJoinView({ lab, loadError }) {
   if (loadError) return "error";
   if (!lab) return "loading";
   return lab.join_state === "closed" ? "closed" : "open";
+}
+
+
+// Сколько участников не хватает до team.size-min. Учитываются только
+// принявшие приглашение (как при проверке, grading/teams.py
+// team_too_small_message); непринятые приглашения показываются отдельно.
+// null - минимума нет, состав неизвестен или минимум набран.
+export function teamBelowMinimum(team, sizeMin) {
+  if (!sizeMin || !team || team.members_unknown) return null;
+  const members = (team.members ?? []).length;
+  if (members >= sizeMin) return null;
+  return { min: sizeMin, members, pending: (team.pending ?? []).length };
 }

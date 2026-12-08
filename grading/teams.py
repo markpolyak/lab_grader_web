@@ -22,6 +22,7 @@ import re
 import requests
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from enum import Enum
 
@@ -40,6 +41,17 @@ TEAM_SLUG_RE = re.compile(r"^team-\d+$")
 # GitHub requests instead of thirty.
 TEAMS_CACHE_TTL_SECONDS = 30
 
+# Team repositories are found by name, {github-prefix}-team-{N}, in batches of
+# TEAM_PROBE_BATCH numbers checked in parallel; collection stops after a batch
+# with no team at all. Listing the whole organization instead costs one request
+# per 100 repositories (9 requests and up to half a minute for an organization
+# of 800). next_team_number reuses the smallest free number, so a gap only
+# appears when a team repository is deleted by hand, and a gap of
+# TEAM_PROBE_BATCH numbers or more hides the teams behind it.
+TEAM_PROBE_BATCH = 10
+# Parallel GitHub requests while collecting teams (probes, then rosters).
+TEAM_COLLECT_WORKERS = TEAM_PROBE_BATCH
+
 # Title/description limits (docs/TEAM_ASSIGNMENTS_PLAN.md §3.4). The composed
 # string stays well below GitHub's 350-character limit on `description`.
 TITLE_MIN_LENGTH = 3
@@ -49,6 +61,8 @@ DESCRIPTION_MAX_LENGTH = 200
 # Separates the title from the description inside the repository description.
 # Space, em dash (U+2014), space.
 DESCRIPTION_SEPARATOR = " — "
+
+JOIN_CLOSED_MESSAGE = "Приём в команды закрыт: срок прошёл. Обратитесь к преподавателю"
 
 
 # ---------------------------------------------------------------------------
@@ -65,6 +79,7 @@ class TeamConfig:
     """Parsed `team` section of a lab config."""
     size_max: int | None = None   # Max members per team, None = unlimited
     count_max: int | None = None  # Max teams per lab, None = unlimited
+    size_min: int | None = None   # Min accepted members for grading, None = none
 
 
 def is_team_lab(lab_config: dict | None) -> bool:
@@ -110,10 +125,20 @@ def parse_team_config(lab_config: dict) -> TeamConfig | None:
     if not isinstance(raw, dict):
         raise TeamConfigError("Секция team лабораторной работы должна быть словарём")
 
-    return TeamConfig(
+    config = TeamConfig(
         size_max=_positive_int(raw, "size-max"),
         count_max=_positive_int(raw, "count-max"),
+        size_min=_positive_int(raw, "size-min"),
     )
+    if (
+        config.size_min is not None
+        and config.size_max is not None
+        and config.size_min > config.size_max
+    ):
+        raise TeamConfigError(
+            f"team.size-min ({config.size_min}) больше team.size-max ({config.size_max})"
+        )
+    return config
 
 
 # ---------------------------------------------------------------------------
@@ -226,6 +251,33 @@ class TeamInfo:
         )
 
 
+def team_too_small_message(team: TeamInfo, config: TeamConfig | None) -> str | None:
+    """
+    Why a team cannot be graded yet, or None when it can.
+
+    Only accepted members count toward team.size-min: a pending invitation
+    holds a place (size-max) but is nobody working on the lab yet. Pending
+    ones are named separately so the team sees who still has to accept.
+    """
+    if config is None or config.size_min is None:
+        return None
+    accepted = len(team.members)
+    if accepted >= config.size_min:
+        return None
+    name = team.title or team.slug
+    message = (
+        f"В команде «{name}» участников, принявших приглашение в репозиторий: {accepted}, "
+        f"а нужно не меньше {config.size_min}"
+    )
+    if team.pending:
+        message += f" (ещё не приняли приглашение: {len(team.pending)})"
+    return (
+        message
+        + ". Оценка не выставляется, пока участников меньше минимума: недостающие "
+        "вступают в команду по ссылке на лабораторную работу и принимают приглашение на GitHub"
+    )
+
+
 class TeamActionStatus(Enum):
     OK = "ok"
     ERROR = "error"
@@ -239,6 +291,16 @@ class TeamActionResult:
     repo_url: str | None = None
     message: str = ""
     error_code: str | None = None
+
+
+TEACHER_NOT_IN_TEAMS_MESSAGE = (
+    "Вы преподаватель этого курса или владелец организации и в командах не участвуете. "
+    "Чтобы проверить, как это выглядит для студента, войдите под студенческим аккаунтом"
+)
+NOT_IN_ROSTER_MESSAGE = (
+    "Доступ к репозиторию выдан, но в составе команды вы не появились. "
+    "Обратитесь к преподавателю"
+)
 
 
 def _error(code: str, message: str, team: TeamInfo | None = None) -> TeamActionResult:
@@ -260,6 +322,19 @@ _cache_lock = threading.Lock()
 
 _lab_locks: dict[tuple[str, str], threading.Lock] = {}
 _lab_locks_mutex = threading.Lock()
+
+# Organization roles read by is_course_staff, kept as long as a team list: the
+# picker asks on every page load.
+_role_cache: dict[tuple[str, str], tuple[float, str | None]] = {}
+
+# One collection at a time per (org, prefix) for cached reads: a group opening
+# the picker together waits for one collection instead of starting thirty.
+_collect_locks: dict[tuple[str, str], threading.Lock] = {}
+
+
+def _collect_lock(org: str, github_prefix: str) -> threading.Lock:
+    with _cache_lock:
+        return _collect_locks.setdefault((org, github_prefix), threading.Lock())
 
 
 def lab_lock(course_id: str, lab_key: str) -> threading.Lock:
@@ -287,6 +362,8 @@ def reset_teams_state() -> None:
     """Drop every cached team list and lock (used by tests)."""
     with _cache_lock:
         _teams_cache.clear()
+        _collect_locks.clear()
+        _role_cache.clear()
     with _lab_locks_mutex:
         _lab_locks.clear()
 
@@ -331,7 +408,9 @@ class TeamRegistry:
         """
         Collect the teams of one lab from the organization's repositories.
 
-        Costs 1 (paginated) request for the organization plus 2 per team.
+        Costs about one request per team number (found by name in parallel
+        batches, see TEAM_PROBE_BATCH) plus 2 per team, independent of the
+        size of the organization.
 
         Args:
             org: GitHub organization owning student repositories
@@ -344,11 +423,25 @@ class TeamRegistry:
             Teams ordered by number, or None if the organization's repository
             list is unavailable
         """
-        if not fresh:
+        if fresh:
+            return self._collect_teams_safely(org, github_prefix, teachers)
+
+        cached = self.cached_teams(org, github_prefix)
+        if cached is not None:
+            return cached
+        with _collect_lock(org, github_prefix):
+            # Пока ждали, список мог собрать соседний запрос
             cached = self.cached_teams(org, github_prefix)
             if cached is not None:
                 return cached
+            return self._collect_teams_safely(org, github_prefix, teachers)
 
+    def _collect_teams_safely(
+        self,
+        org: str,
+        github_prefix: str,
+        teachers: tuple[str, ...] | list[str] = (),
+    ) -> list[TeamInfo] | None:
         try:
             return self._collect_teams(org, github_prefix, teachers)
         except requests.RequestException as e:
@@ -366,23 +459,40 @@ class TeamRegistry:
         teachers: tuple[str, ...] | list[str] = (),
     ) -> list[TeamInfo] | None:
         """Сбор команд без обработки сетевых ошибок - см. list_teams()."""
-        repos = self.github.list_org_repos(org)
-        if repos is None:
-            logger.error(f"Could not list repositories of {org} to collect teams")
-            return None
-
         pattern = re.compile(rf"^{re.escape(github_prefix)}-(team-(\d+))$")
         excluded = {str(name).casefold() for name in (teachers or ())}
 
-        teams: list[TeamInfo] = []
-        for repo in repos:
-            name = repo.get("name", "")
-            match = pattern.match(name)
-            if not match:
-                continue
+        # Составы найденных команд читаются, пока проверяется следующая пачка
+        # номеров: последняя пачка всегда пустая, и ждать её отдельно незачем.
+        with ThreadPoolExecutor(max_workers=TEAM_COLLECT_WORKERS * 2) as pool:
+            matched: list[tuple[dict, re.Match, object]] = []
+            start = 1
+            while True:
+                names = [
+                    f"{github_prefix}-team-{number}"
+                    for number in range(start, start + TEAM_PROBE_BATCH)
+                ]
+                found = [
+                    repo for repo in pool.map(lambda name: self.github.lookup_repo(org, name), names)
+                    if repo is not None
+                ]
+                if not found:
+                    break
+                for repo in found:
+                    # GitHub отдаёт каноническое имя: регистр в запросе мог отличаться
+                    match = pattern.match(repo.get("name", ""))
+                    if match:
+                        roster = pool.submit(self._read_roster, org, repo["name"], excluded)
+                        matched.append((repo, match, roster))
+                start += TEAM_PROBE_BATCH
 
+            rosters = [roster.result() for _repo, _match, roster in matched]
+            matched = [(repo, match) for repo, match, _roster in matched]
+
+        teams: list[TeamInfo] = []
+        for (repo, match), (members, pending, expired, unknown) in zip(matched, rosters):
+            name = repo["name"]
             title, description = parse_description(repo.get("description"))
-            members, pending, expired, unknown = self._read_roster(org, name, excluded)
             teams.append(TeamInfo(
                 slug=match.group(1),
                 number=int(match.group(2)),
@@ -495,6 +605,62 @@ class TeamRegistry:
             number += 1
         return number
 
+    def is_course_staff(
+        self,
+        org: str,
+        username: str,
+        teachers: tuple[str, ...] | list[str] = (),
+    ) -> bool:
+        """
+        Whether `username` is kept out of every roster: a login from
+        `course.github.teachers` or an owner of the organization (see
+        _read_roster). Such a user can neither join nor create a team -
+        GitHub would report success and the roster would still not show them.
+
+        An unreadable role counts as "not staff": the roster check after the
+        action (_verify_in_roster) still catches the mismatch.
+        """
+        if username.casefold() in {str(name).casefold() for name in (teachers or ())}:
+            return True
+        key = (org, username.casefold())
+        with _cache_lock:
+            entry = _role_cache.get(key)
+        if entry is not None and time.time() - entry[0] < TEAMS_CACHE_TTL_SECONDS:
+            return entry[1] == "admin"
+        try:
+            role = self.github.get_org_role(org, username)
+        except requests.RequestException as e:
+            logger.warning(f"Could not read the role of {username} in {org}: {e}")
+            return False
+        with _cache_lock:
+            _role_cache[key] = (time.time(), role)
+        return role == "admin"
+
+    def _verify_in_roster(
+        self,
+        org: str,
+        repo_name: str,
+        username: str,
+        teachers: tuple[str, ...] | list[str] = (),
+    ) -> bool:
+        """
+        Whether the roster of `repo_name` now lists `username`, as a member or
+        an invitee. Reported success means nothing if the team page will not
+        show the student in the team: they would be invited into one team and
+        free to create another. An unreadable roster is not held against the
+        student - there is nothing to compare with.
+        """
+        excluded = {str(name).casefold() for name in (teachers or ())}
+        try:
+            members, pending, _expired, unknown = self._read_roster(org, repo_name, excluded)
+        except requests.RequestException as e:
+            logger.warning(f"Could not re-read the roster of {org}/{repo_name}: {e}")
+            return True
+        if unknown:
+            return True
+        login = username.casefold()
+        return any(name.casefold() == login for name in (*members, *pending))
+
     # -- mutations --------------------------------------------------------
 
     def create_team(
@@ -510,15 +676,23 @@ class TeamRegistry:
         mode: str = "template",
         teachers: tuple[str, ...] | list[str] = (),
         team_config: TeamConfig | None = None,
+        accept_new: bool = True,
     ) -> TeamActionResult:
         """
         Create a team repository and make its creator a collaborator (§7.3).
+
+        `accept_new=False` (the lab is past join.closes-at) refuses outright:
+        no new repository is created after the deadline, as for an
+        individual lab.
 
         The whole sequence runs under the lab's lock and re-reads the team
         list with fresh=True inside it, so two students cannot take the same
         number or the same title. `lab_key` must be the lab's canonical
         config key - see lab_lock.
         """
+        if not accept_new:
+            return _error("JOIN_CLOSED", JOIN_CLOSED_MESSAGE)
+
         config = team_config or TeamConfig()
 
         try:
@@ -526,6 +700,9 @@ class TeamRegistry:
             clean_description = clean_team_description(description)
         except TeamTitleError as e:
             return _error("INVALID_TITLE", str(e))
+
+        if self.is_course_staff(org, username, teachers):
+            return _error("TEACHER_NOT_IN_TEAMS", TEACHER_NOT_IN_TEAMS_MESSAGE)
 
         with lab_lock(course_id, lab_key):
             teams = self.list_teams(org, github_prefix, teachers, fresh=True)
@@ -593,6 +770,11 @@ class TeamRegistry:
                     f"{resp.status_code} {resp.text[:500]}"
                 )
 
+            self.invalidate(org, github_prefix)
+            if not self._verify_in_roster(org, repo_name, username, teachers):
+                logger.error(f"{username} is missing from the roster of new team {org}/{repo_name}")
+                return _error("NOT_IN_ROSTER", NOT_IN_ROSTER_MESSAGE)
+
             team = TeamInfo(
                 slug=slug,
                 number=int(slug.removeprefix("team-")),
@@ -626,10 +808,14 @@ class TeamRegistry:
         mode: str = "template",
         teachers: tuple[str, ...] | list[str] = (),
         team_config: TeamConfig | None = None,
+        accept_new: bool = True,
     ) -> TeamActionResult:
         """
         Add a student to an existing team, or repair their access to the team
         they are already in (§7.4).
+
+        `accept_new=False` (the lab is past join.closes-at) still repairs a
+        member's access to their own team, but lets nobody new in.
 
         The repository name is always assembled by the server from the lab's
         prefix and a slug matching TEAM_SLUG_RE - a repository name is never
@@ -640,6 +826,9 @@ class TeamRegistry:
 
         if not TEAM_SLUG_RE.match(slug or ""):
             return _error("TEAM_NOT_FOUND", "Команда не найдена")
+
+        if self.is_course_staff(org, username, teachers):
+            return _error("TEACHER_NOT_IN_TEAMS", TEACHER_NOT_IN_TEAMS_MESSAGE)
 
         with lab_lock(course_id, lab_key):
             teams = self.list_teams(org, github_prefix, teachers, fresh=True)
@@ -659,6 +848,8 @@ class TeamRegistry:
                 )
 
             already_in_this_team = current is not None
+            if not already_in_this_team and not accept_new:
+                return _error("JOIN_CLOSED", JOIN_CLOSED_MESSAGE)
             if not already_in_this_team:
                 # `current is None` only means "not found in the rosters we
                 # could read". Any unreadable roster may be the student's own,
@@ -697,6 +888,10 @@ class TeamRegistry:
                 )
 
             self.invalidate(org, github_prefix)
+            if not self._verify_in_roster(org, team.repo_name, username, teachers):
+                logger.error(f"{username} is missing from the roster of {org}/{team.repo_name} after joining")
+                return _error("NOT_IN_ROSTER", NOT_IN_ROSTER_MESSAGE, team=team)
+
             return TeamActionResult(
                 status=TeamActionStatus.OK,
                 team=team,

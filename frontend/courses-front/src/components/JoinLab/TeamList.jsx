@@ -12,13 +12,14 @@ import {
   Description,
   FieldHint,
 } from "./styled";
+import { TeamMinimumHint } from "./TeamMinimumHint";
 
 
 // Логины участников показываются намеренно: это публичные идентификаторы
 // GitHub, и именно по ним студент узнаёт команду своих однокурсников. ФИО не
 // показываются - сценарий /join не знает группу студента и не открывает
 // Google Таблицу.
-export function TeamList({ teams, sizeMax, myTeam, busySlug, onJoin }) {
+export function TeamList({ teams, sizeMax, sizeMin, myTeam, busySlug, closed, readOnly, onJoin }) {
   const { t } = useTranslation();
 
   if (!teams.length) {
@@ -30,7 +31,8 @@ export function TeamList({ teams, sizeMax, myTeam, busySlug, onJoin }) {
       {teams.map((team) => {
         const isMine = team.slug === myTeam;
         const disabled =
-          Boolean(myTeam) || team.is_full || team.members_unknown || Boolean(busySlug);
+          Boolean(myTeam) || closed || Boolean(readOnly) || team.is_full ||
+          team.members_unknown || Boolean(busySlug);
 
         return (
           <TeamCard key={team.slug} $mine={isMine}>
@@ -44,6 +46,8 @@ export function TeamList({ teams, sizeMax, myTeam, busySlug, onJoin }) {
             </TeamHeader>
 
             {team.description && <FieldHint>{team.description}</FieldHint>}
+
+            <TeamMinimumHint team={team} sizeMin={sizeMin} />
 
             {team.members_unknown ? (
               <FieldHint>{t("join.team.membersUnknown")}</FieldHint>

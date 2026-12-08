@@ -477,6 +477,31 @@ class GitHubClient:
             return None
         return resp.json()
 
+    def lookup_repo(self, owner: str, repo: str) -> dict | None:
+        """
+        Get repository details, telling a missing repository apart from a failure.
+
+        Unlike get_repo(), which answers None for both, this one is for callers
+        that decide something from absence (the team list: a team that failed
+        to load must not look like a free number).
+
+        Returns:
+            Repository dict, or None if the repository does not exist (404)
+
+        Raises:
+            requests.HTTPError: any other non-200 answer
+            requests.RequestException: network failure
+        """
+        url = f"{self.BASE_URL}/repos/{owner}/{repo}"
+        resp = requests.get(url, headers=self.headers, timeout=self.DEFAULT_TIMEOUT)
+        if resp.status_code == 404:
+            return None
+        if resp.status_code != 200:
+            raise requests.HTTPError(
+                f"GET /repos/{owner}/{repo} answered {resp.status_code}", response=resp
+            )
+        return resp.json()
+
     def update_repo(self, owner: str, repo: str, payload: dict) -> requests.Response:
         """
         Update repository settings.
@@ -747,6 +772,22 @@ class GitHubClient:
         url = f"{self.BASE_URL}/repos/{owner}/{repo}/git/refs/{ref}"
         payload = {"sha": sha, "force": force}
         return requests.patch(url, headers=self.headers, json=payload, timeout=self.DEFAULT_TIMEOUT)
+
+    def get_org_role(self, org: str, username: str) -> str | None:
+        """
+        A user's role in an organization.
+
+        See https://docs.github.com/en/rest/orgs/members#get-organization-membership-for-a-user
+
+        Returns:
+            "admin" (owner) or "member"; None if the user is not a member or
+            the role could not be read
+        """
+        url = f"{self.BASE_URL}/orgs/{org}/memberships/{username}"
+        resp = requests.get(url, headers=self.headers, timeout=self.DEFAULT_TIMEOUT)
+        if resp.status_code != 200:
+            return None
+        return resp.json().get("role")
 
     def is_direct_collaborator(self, org: str, repo: str, username: str) -> bool:
         """

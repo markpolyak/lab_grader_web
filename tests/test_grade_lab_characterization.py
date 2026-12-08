@@ -7,6 +7,8 @@ these tests will fail, alerting us to unintended changes.
 
 NOTE: These tests mock all external services (GitHub API, Google Sheets).
 """
+import re
+import json
 import pytest
 import responses
 from unittest.mock import Mock, MagicMock, patch
@@ -26,6 +28,32 @@ def _add_workflow_runs(url):
             "run_started_at": "2024-01-15T10:00:00Z", "head_branch": "main", "run_attempt": 1,
         }]},
         status=200,
+    )
+
+
+
+def _register_team_repos(repos, org="test-org", prefix="test-task1", status=None):
+    """
+    Answer GET /repos/{org}/{prefix}-team-N the way GitHub does: the repository
+    for a known name, 404 otherwise (teams are found by name, not by listing
+    the organization). With `status`, every such request fails with it.
+    """
+    by_name = {repo["name"].casefold(): repo for repo in repos}
+
+    def callback(request):
+        if status is not None:
+            return (status, {}, json.dumps({"message": "error"}))
+        name = request.url.split("?", 1)[0].rsplit("/", 1)[-1]
+        repo = by_name.get(name.casefold())
+        if repo is None:
+            return (404, {}, json.dumps({"message": "Not Found"}))
+        return (200, {}, json.dumps(repo))
+
+    responses.add_callback(
+        responses.GET,
+        re.compile(rf"^https://api\.github\.com/repos/{re.escape(org)}/{re.escape(prefix)}-team-\d+$"),
+        callback=callback,
+        content_type="application/json",
     )
 
 
@@ -657,11 +685,9 @@ class TestGradeLabTeamLab:
         return sample_course_config
 
     def _team_responses(self, org, repo_name, members=("testuser", "mate")):
-        responses.add(
-            responses.GET,
-            f"https://api.github.com/orgs/{org}/repos",
-            json=[{"name": repo_name, "description": "Пингвины"}],
-            status=200,
+        prefix = repo_name.rsplit("-team-", 1)[0]
+        _register_team_repos(
+            [{"name": repo_name, "description": "Пингвины"}], org=org, prefix=prefix,
         )
         responses.add(
             responses.GET,
@@ -757,11 +783,34 @@ class TestGradeLabTeamLab:
         mock_gspread['worksheet'].update_cell.assert_not_called()
 
     @responses.activate
+    def test_team_below_size_min_is_not_graded(
+        self, team_course_config, mock_gspread, mock_service_account_creds, mock_request
+    ):
+        team_course_config["labs"]["1"]["team"]["size-min"] = 3
+        org = team_course_config["github"]["organization"]
+        self._team_responses(org, "test-task1-team-1")  # testuser and mate
+
+        from main import grade_lab, GradeRequest
+        from fastapi import HTTPException
+
+        with patch("main.get_course_by_id", return_value=team_course_config):
+            with pytest.raises(HTTPException) as exc_info:
+                grade_lab(
+                    mock_request, "test-course", "group1", "ЛР1",
+                    GradeRequest(github="testuser"),
+                )
+
+        assert exc_info.value.status_code == 400
+        assert "не меньше 3" in exc_info.value.detail
+        mock_gspread['worksheet'].update_cell.assert_not_called()
+        assert not any("/commits" in call.request.url for call in responses.calls)
+
+    @responses.activate
     def test_unavailable_teams_return_502(
         self, team_course_config, mock_gspread, mock_service_account_creds, mock_request
     ):
         org = team_course_config["github"]["organization"]
-        responses.add(responses.GET, f"https://api.github.com/orgs/{org}/repos", status=500)
+        _register_team_repos([], org=org, prefix=team_course_config["labs"]["1"]["github-prefix"], status=500)
 
         from main import grade_lab, GradeRequest
         from fastapi import HTTPException

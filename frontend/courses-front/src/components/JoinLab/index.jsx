@@ -148,6 +148,15 @@ export function JoinLab() {
       });
   }, [courseId, labId]);
 
+  // «Повторить»: сброс ошибки переводит страницу в состояние загрузки, чтобы
+  // было видно, что запрос ушёл.
+  const retryTeams = () => {
+    setActionError(null);
+    setTeamsError(null);
+    setTeamsData(null);
+    reloadTeams();
+  };
+
   useEffect(() => {
     if (!teamEnabled) return;
     let isCurrentRequest = true;
@@ -291,6 +300,9 @@ export function JoinLab() {
                     })}
                   </Description>
                 )}
+                {lab.team.size_min ? (
+                  <Description>{t("join.team.minimum", { min: lab.team.size_min })}</Description>
+                ) : null}
               </>
             )}
 
@@ -301,7 +313,9 @@ export function JoinLab() {
               </ErrorPanel>
             )}
 
-            {actionError && (
+            {/* Ошибка действия, совпавшая с ошибкой перезагрузки списка после
+                него, выводится один раз - панелью с кнопкой «Повторить». */}
+            {actionError && !(view === "error" && actionError === teamsError) && (
               <ErrorPanel role="alert">
                 <strong>{t("join.errorTitle")}</strong>
                 <span>{translatedError(actionError)}</span>
@@ -330,7 +344,7 @@ export function JoinLab() {
                   <strong>{t("join.errorTitle")}</strong>
                   <span>{translatedError(teamsError)}</span>
                 </ErrorPanel>
-                <ActionButton type="button" onClick={() => reloadTeams()}>
+                <ActionButton type="button" onClick={retryTeams}>
                   {t("join.team.retry")}
                 </ActionButton>
               </>
@@ -339,20 +353,34 @@ export function JoinLab() {
             {view === "picker" && (
               <>
                 <SectionTitle>{t("join.team.pickTitle")}</SectionTitle>
-                <Description>{t("join.team.pickDescription")}</Description>
+                {/* Преподаватель и владелец организации видят список, но в
+                    составы команд не попадают - кнопки для них неактивны. */}
+                {teamsData.is_staff ? (
+                  <ErrorPanel role="status">
+                    <span>{t("join.team.staffNotice", { username: teamsData.username })}</span>
+                  </ErrorPanel>
+                ) : (
+                  <Description>{t("join.team.pickDescription")}</Description>
+                )}
                 <TeamList
                   teams={teamsData.teams}
                   sizeMax={teamsData.size_max}
+                  sizeMin={teamsData.size_min}
                   myTeam={teamsData.my_team}
                   busySlug={busySlug}
+                  closed={Boolean(teamsData.closed)}
+                  readOnly={Boolean(teamsData.is_staff)}
                   onJoin={handleJoin}
                 />
-                <CreateTeamForm
-                  canCreate={teamsData.can_create}
-                  countMax={teamsData.count_max}
-                  isBusy={isCreating}
-                  onCreate={handleCreate}
-                />
+                {!teamsData.is_staff && (
+                  <CreateTeamForm
+                    canCreate={teamsData.can_create}
+                    closed={Boolean(teamsData.closed)}
+                    countMax={teamsData.count_max}
+                    isBusy={isCreating}
+                    onCreate={handleCreate}
+                  />
+                )}
               </>
             )}
 
@@ -362,6 +390,7 @@ export function JoinLab() {
                 <MyTeamCard
                   team={myTeam}
                   sizeMax={teamsData.size_max}
+                  sizeMin={teamsData.size_min}
                   isBusy={busySlug === myTeam.slug}
                   onRepairAccess={() => handleJoin(myTeam.slug)}
                 />
