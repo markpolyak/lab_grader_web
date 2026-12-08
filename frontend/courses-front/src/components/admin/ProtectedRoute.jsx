@@ -60,21 +60,58 @@ const AdminHeader = ({ identity }) => {
   );
 };
 
+const RETRY_MS = 3000;
+
 export const ProtectedRoute = ({ children }) => {
   const { t } = useTranslation();
   // undefined - проверка идёт, null - не вошёл, объект - кто вошёл
   const [identity, setIdentity] = useState(undefined);
+  // Сервер не ответил (перезапуск после выкатки, сеть): это не «не вошёл»,
+  // сессия в cookie может быть действительна - повторяем проверку.
+  const [unavailable, setUnavailable] = useState(false);
+  const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
+    let cancelled = false;
+    let timer = null;
+    const retry = () => {
+      setUnavailable(true);
+      timer = setTimeout(() => setAttempt((n) => n + 1), RETRY_MS);
+    };
     fetch("/api/v1/admin/check-auth", {
       credentials: "include",
     })
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data) => setIdentity(data && data.authenticated ? data : null))
-      .catch(() => setIdentity(null));
-  }, []);
+      .then(async (res) => {
+        if (cancelled) return;
+        if (res.status === 401 || res.status === 403) {
+          setIdentity(null);
+          return;
+        }
+        if (!res.ok) {
+          retry();
+          return;
+        }
+        const data = await res.json().catch(() => null);
+        if (cancelled) return;
+        if (data && data.authenticated) {
+          setUnavailable(false);
+          setIdentity(data);
+        } else {
+          setIdentity(null);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) retry();
+      });
+    return () => {
+      cancelled = true;
+      if (timer) clearTimeout(timer);
+    };
+  }, [attempt]);
 
-  if (identity === undefined) return <div>{t("adminAuth.checking")}</div>;
+  if (identity === undefined) {
+    return <div>{unavailable ? t("adminAuth.serverUnavailable") : t("adminAuth.checking")}</div>;
+  }
 
   if (!identity) return <Navigate to="/admin" replace />;
 

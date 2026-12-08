@@ -271,6 +271,7 @@
       "not_a_teacher": "您的 GitHub 用户名未列在任何课程的教师名单中"
     },
     "checking": "正在检查访问权限...",
+    "serverUnavailable": "服务器暂时不可用（可能正在重启），正在重试…",
     "signedInAs": "当前用户：{{login}}",
     "roles": {
       "superadmin": "超级管理员",

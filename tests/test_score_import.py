@@ -431,3 +431,17 @@ class TestEndpoints:
     def test_foreign_course_is_404(self, client, method, path, kwargs):
         response = client.request(method, path, **kwargs)
         assert response.status_code == 404 and response.json() == {"detail": "Курс не найден"}
+
+
+class TestCookieSecure:
+    def test_secure_over_https(self, client, monkeypatch):
+        monkeypatch.setattr(main_module, "FRONTEND_URL", "https://labgrader.example.ru")
+        response = TestClient(app).post("/admin/login", json={"login": "test", "password": "test"})
+        assert response.status_code == 200
+        assert "secure" in response.headers["set-cookie"].lower()
+
+    def test_not_secure_over_http(self, client, monkeypatch):
+        monkeypatch.setattr(main_module, "FRONTEND_URL", "http://localhost:8080")
+        response = TestClient(app).post("/admin/login", json={"login": "test", "password": "test"})
+        assert response.status_code == 200
+        assert "secure" not in response.headers["set-cookie"].lower()

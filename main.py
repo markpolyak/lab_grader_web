@@ -211,6 +211,15 @@ GITHUB_OAUTH_CALLBACK_URL = os.getenv("GITHUB_OAUTH_CALLBACK_URL")
 # Where to send the student's browser after the /join/callback finishes (the frontend's
 # /join/:courseId/:labId route, which renders the "after" state from the query params).
 FRONTEND_URL = os.getenv("FRONTEND_URL", "http://localhost:8080")
+
+
+def _cookie_secure() -> bool:
+    """
+    `Secure` on every cookie the backend sets when the site is served over
+    HTTPS (FRONTEND_URL), so the browser never sends a session over plain HTTP.
+    Local development over http://localhost keeps working without it.
+    """
+    return FRONTEND_URL.startswith("https://")
 # Public address of the service, used to build the secret /j/{token} links the
 # admin page shows. Behind a reverse proxy request.base_url can hold the
 # container's internal address, so production should set this explicitly
@@ -488,7 +497,7 @@ def _set_admin_session_cookie(response: Response, identity: AdminIdentity) -> No
         httponly=True,
         max_age=ADMIN_SESSION_MAX_AGE,
         path="/",
-        secure=False,
+        secure=_cookie_secure(),
     )
 
 
@@ -1736,7 +1745,7 @@ def _set_join_session_cookie(response: Response, username: str, course_id: str, 
         # "/", не "/join": за обратным прокси браузер обращается к API по
         # /api/v1/join/..., и cookie с path=/join к этим запросам не прикладывается.
         path="/",
-        secure=False,
+        secure=_cookie_secure(),
     )
 
 
@@ -3115,7 +3124,7 @@ def _student_oauth_callback(request: Request, code: str | None, error: str | Non
         samesite="lax",
         max_age=STUDENT_SESSION_MAX_AGE,
         path="/",
-        secure=False,
+        secure=_cookie_secure(),
     )
     return response
 
@@ -3480,7 +3489,7 @@ async def quiz_info(request: Request, code: str, t: str = ""):
             samesite="lax",
             max_age=QUIZ_PASS_MAX_AGE,
             path="/",
-            secure=False,
+            secure=_cookie_secure(),
         )
     return response
 
