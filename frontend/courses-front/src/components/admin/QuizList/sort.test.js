@@ -25,6 +25,17 @@ test("числа сравниваются как числа, в том числ�
   assert.deepEqual(ids(sortQuizzes(quizzes, { column: "questions", direction: "desc" })), ["q2", "a", "q10", "broken"]);
 });
 
+test("даты в коротком имени сравниваются как даты, а не как числа", () => {
+  const dated = ["25.11", "02.12", "11.11", "18.11", "21.11"].map((short_name) => ({ id: short_name, short_name }));
+  assert.deepEqual(ids(sortQuizzes(dated, { column: "short_name", direction: "asc" })), [
+    "11.11", "18.11", "21.11", "25.11", "02.12",
+  ]);
+  const withYear = ["15.01.2027", "02.12.2026", "1.9.26"].map((short_name) => ({ id: short_name, short_name }));
+  assert.deepEqual(ids(sortQuizzes(withYear, { column: "short_name", direction: "desc" })), [
+    "15.01.2027", "02.12.2026", "1.9.26",
+  ]);
+});
+
 test("пустые значения — в конце при любом направлении", () => {
   for (const direction of ["asc", "desc"]) {
     const sorted = ids(sortQuizzes(quizzes, { column: "short_name", direction }));
