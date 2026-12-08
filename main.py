@@ -3545,3 +3545,165 @@ async def quiz_answer(request: Request, code: str, body: QuizAnswer):
     except QuizRunError as e:
         return _quiz_error(e)
     return {"accepted": True}
+
+
+# ---------------------------------------------------------------------------
+# Scores from a file (docs/SCORE_IMPORT_PLAN.md)
+# ---------------------------------------------------------------------------
+
+from grading.score_import import (  # noqa: E402
+    KEYS as SCORE_IMPORT_KEYS,
+    MAX_FILE_BYTES as MAX_SCORE_IMPORT_BYTES,
+    ScoreImportError,
+    append_journal,
+    detect_key,
+    list_columns,
+    parse_text,
+    parse_upload,
+    plan_import,
+    read_sheets,
+    rows_from_pairs,
+    write_plan,
+)
+
+SCORE_IMPORT_ERROR_STATUS = {"SHEETS_UNAVAILABLE": 503, "NO_SPREADSHEET": 400}
+
+
+def _open_score_import_spreadsheet(course_info: dict):
+    """Blocking; tests replace it with a fake spreadsheet."""
+    spreadsheet_id = course_info.get("google", {}).get("spreadsheet")
+    if not spreadsheet_id:
+        raise ScoreImportError("NO_SPREADSHEET", "У курса не задана Google-таблица")
+    return sheets_client().open_by_key(spreadsheet_id)
+
+
+def _score_import_sheets(course_info: dict):
+    """Blocking: the spreadsheet, its group sheets and its decimal separator."""
+    try:
+        spreadsheet = _open_score_import_spreadsheet(course_info)
+        sheets = read_sheets(spreadsheet, course_info.get("google", {}).get("info-sheet"))
+        separator = get_decimal_separator(spreadsheet)
+    except ScoreImportError:
+        raise
+    except Exception as e:
+        logger.exception("Score import: the spreadsheet is unavailable")
+        raise ScoreImportError("SHEETS_UNAVAILABLE", "Не удалось прочитать Google-таблицу курса") from e
+    return sheets, separator
+
+
+def _score_import_error(e: ScoreImportError):
+    raise HTTPException(status_code=SCORE_IMPORT_ERROR_STATUS.get(e.code, 400), detail=e.code)
+
+
+def _score_import_name_column(course_info: dict) -> int:
+    return int(course_info.get("google", {}).get("student-name-column", 1))
+
+
+def _flag(value) -> bool:
+    return str(value).strip().lower() in ("1", "true", "yes", "on")
+
+
+@app.get("/admin/courses/{course_id}/sheet-columns")
+@limiter.limit("30/minute")
+async def admin_sheet_columns(request: Request, course_id: str, admin: AdminIdentity = Depends(require_course_access)):
+    """Headers a score can be written under (§5 of the plan)."""
+    course_info = get_course_by_id(course_id)
+    try:
+        sheets, _ = await asyncio.to_thread(_score_import_sheets, course_info)
+    except ScoreImportError as e:
+        _score_import_error(e)
+    return {"columns": list_columns(sheets), "sheets": len(sheets)}
+
+
+@app.post("/admin/courses/{course_id}/score-import/preview")
+@limiter.limit("30/minute")
+async def admin_score_import_preview(
+    request: Request,
+    course_id: str,
+    file: UploadFile | None = File(None),
+    text: str = Form(""),
+    column: str = Form(""),
+    key: str = Form(""),
+    partial: str = Form(""),
+    admin: AdminIdentity = Depends(require_course_access),
+):
+    """Parse the file, match every row, write nothing."""
+    course_info = get_course_by_id(course_id)
+    try:
+        if file is not None and file.filename:
+            data = await file.read(MAX_SCORE_IMPORT_BYTES + 1)
+            rows = parse_upload(file.filename, data)
+        else:
+            rows = parse_text(text)
+        if key and key not in SCORE_IMPORT_KEYS:
+            raise ScoreImportError("BAD_KEY", "Неизвестный ключ сопоставления")
+        detected = detect_key(rows)
+        key = key or detected
+        sheets, separator = await asyncio.to_thread(_score_import_sheets, course_info)
+        plan = plan_import(rows, sheets, _score_import_name_column(course_info), column.strip(), key,
+                           _flag(partial), separator)
+    except ScoreImportError as e:
+        _score_import_error(e)
+    return {
+        "rows": [{"line": r["line"], "key": r["key"], "value": r["value"]} for r in rows],
+        "key": key,
+        "detected_key": detected,
+        **plan,
+    }
+
+
+class ScoreImportRow(BaseModel):
+    line: int
+    key: str
+    value: str
+
+
+class ScoreImportApply(BaseModel):
+    rows: list[ScoreImportRow]
+    column: str
+    key: str
+    partial: bool = False
+    file_name: str = ""
+
+
+def _apply_score_import(course_info: dict, rows: list[dict], body: ScoreImportApply):
+    """Blocking: re-read, re-match, write the rows that are `ok` now."""
+    sheets, separator = _score_import_sheets(course_info)
+    plan = plan_import(rows, sheets, _score_import_name_column(course_info), body.column.strip(), body.key,
+                       body.partial, separator)
+    plan["sheets"] = write_plan(plan, sheets, rows)
+    return plan
+
+
+@app.post("/admin/courses/{course_id}/score-import/apply")
+@limiter.limit("10/minute")
+async def admin_score_import_apply(
+    request: Request, course_id: str, body: ScoreImportApply, admin: AdminIdentity = Depends(require_course_access)
+):
+    """Write; the request's rows are checked again like a file (§8)."""
+    course_info = get_course_by_id(course_id)
+    try:
+        rows = rows_from_pairs((r.line, r.key, r.value) for r in body.rows)
+        plan = await asyncio.to_thread(_apply_score_import, course_info, rows, body)
+    except ScoreImportError as e:
+        _score_import_error(e)
+    written = [
+        {"sheet": r["sheet"], "cell": r["cell"], "name": r.get("name", ""), "login": r.get("login", ""),
+         "value": r["display"]}
+        for r in plan["results"] if r["status"] == "ok"
+    ]
+    append_journal(LOG_DIR, course_id, {
+        "time": datetime.now().isoformat(timespec="seconds"),
+        "admin": admin.login,
+        "column": body.column,
+        "file": body.file_name,
+        "key": body.key,
+        "partial": body.partial,
+        "summary": plan["summary"],
+        "written": written,
+    })
+    logger.info(
+        f"Score import: course='{course_id}', column='{body.column}', admin='{admin.login}', "
+        f"written={len(written)}, summary={plan['summary']}"
+    )
+    return plan

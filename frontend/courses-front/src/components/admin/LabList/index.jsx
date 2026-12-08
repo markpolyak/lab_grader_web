@@ -324,9 +324,14 @@ export const LabList = ({ courseId, onBack }) => {
       <Panel>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
           <BackButton onClick={onBack}>{t("adminLabs.back")}</BackButton>
-          <MuiButton variant="outlined" href={`/admin/courses/${encodeURIComponent(courseId)}/quizzes`}>
-            {t("quizAdmin.title")}
-          </MuiButton>
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap", justifyContent: "flex-end" }}>
+            <MuiButton variant="outlined" href={`/admin/courses/${encodeURIComponent(courseId)}/score-import`}>
+              {t("scoreImport.link")}
+            </MuiButton>
+            <MuiButton variant="outlined" href={`/admin/courses/${encodeURIComponent(courseId)}/quizzes`}>
+              {t("quizAdmin.title")}
+            </MuiButton>
+          </div>
         </div>
         <PageTitle>
           {courseName

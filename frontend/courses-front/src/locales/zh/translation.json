@@ -411,5 +411,69 @@
     "saved": "测验参数已保存",
     "leaderboardOn": "显示排行榜",
     "leaderboardHint": "每题后显示前 5 名，结束时显示前 10 名——按得分排序，同分按答对速度。屏幕显示 GitHub 用户名，学生可隐藏。每人可在手机上看到自己的名次。"
+  },
+  "scoreImport": {
+    "back": "← 返回实验列表",
+    "title": "从文件导入分数",
+    "link": "从文件导入分数",
+    "intro": "文件或文本：第一列为姓名或 GitHub 用户名，第二列为数值（为空则记为 1）。只写入所选列中的空单元格。",
+    "sourceFile": "文件",
+    "sourceText": "粘贴文本",
+    "chooseFile": "选择文件",
+    "fileHint": ".xlsx 或 .csv，不超过 1 MB",
+    "textHint": "Ivanov Ivan<TAB>5\nPetrov Petr<TAB>4.5",
+    "column": "表格列",
+    "columnSheets": "工作表：{{count}} / {{total}}",
+    "key": "匹配依据",
+    "keyAuto": "根据文件自动判断",
+    "keyName": "姓名",
+    "keyGithub": "GitHub 用户名",
+    "partial": "姓名部分匹配",
+    "partialHint": "按姓名开头的完整单词匹配：“Ivanov Ivan”可匹配“Ivanov Ivan Ivanovich”，“Ivan”不匹配“Ivanov”。仅在没有完全匹配时使用。",
+    "check": "检查",
+    "apply": "写入数值：{{count}}",
+    "written": "已写入数值：{{count}}",
+    "matchedByName": "按姓名匹配。",
+    "matchedByGithub": "按 GitHub 用户名匹配。",
+    "detected": "根据文件自动判断，可在上方更改。",
+    "sheetsWithoutColumn": "以下工作表没有所选列：{{sheets}}",
+    "sheetsWithoutGithub": "以下工作表没有 GitHub 列：{{sheets}}",
+    "sheetError": "工作表 {{sheet}}：写入失败（{{error}}）",
+    "status": {
+      "ok": "将写入",
+      "written": "已写入",
+      "error": "写入错误",
+      "occupied": "单元格已有内容",
+      "not_found": "表格中未找到",
+      "ambiguous": "找到多名学生",
+      "duplicate": "文件中重复",
+      "no_column": "学生所在工作表没有该列",
+      "invalid": "数值无效"
+    },
+    "notes": {
+      "current": "当前：{{value}}",
+      "sheets": "工作表：{{sheets}}",
+      "formula": "不写入公式",
+      "too_long": "文本过长",
+      "invalid": "无法读取"
+    },
+    "table": {
+      "line": "行",
+      "key": "文件内容",
+      "value": "数值",
+      "student": "表格中",
+      "cell": "单元格",
+      "note": "备注"
+    },
+    "errors": {
+      "UNSUPPORTED_FILE": "仅支持 .xlsx 和 .csv 文件",
+      "FILE_TOO_LARGE": "文件超过 1 MB",
+      "TOO_MANY_ROWS": "文件超过 2000 行",
+      "EMPTY_FILE": "文件中没有包含姓名或用户名的行",
+      "COLUMN_NOT_FOUND": "所有工作表中都没有所选列",
+      "BAD_KEY": "未知的匹配方式",
+      "NO_SPREADSHEET": "课程未设置 Google 表格",
+      "SHEETS_UNAVAILABLE": "无法读取课程表格，请重试"
+    }
   }
 }

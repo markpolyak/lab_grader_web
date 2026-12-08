@@ -408,5 +408,69 @@
     "saved": "Quiz settings saved",
     "leaderboardOn": "Show leaderboard",
     "leaderboardHint": "Top 5 after each question, top 10 at the end - by points, ties by the speed of correct answers. GitHub logins on screen; a student can hide theirs. Everyone sees their place on the phone."
+  },
+  "scoreImport": {
+    "back": "← Back to labs",
+    "title": "Scores from a file",
+    "link": "Scores from a file",
+    "intro": "A file or text: the first column is a full name or a GitHub login, the second one a value (empty means 1). Only empty cells of the chosen column are written.",
+    "sourceFile": "File",
+    "sourceText": "Paste text",
+    "chooseFile": "Choose file",
+    "fileHint": ".xlsx or .csv, up to 1 MB",
+    "textHint": "Ivanov Ivan<TAB>5\nPetrov Petr<TAB>4.5",
+    "column": "Spreadsheet column",
+    "columnSheets": "sheets: {{count}} of {{total}}",
+    "key": "Match by",
+    "keyAuto": "Detect from the file",
+    "keyName": "Full name",
+    "keyGithub": "GitHub login",
+    "partial": "Partial name match",
+    "partialHint": "By the beginning of the name, whole words: “Ivanov Ivan” finds “Ivanov Ivan Ivanovich”, “Ivan” does not find “Ivanov”. Only when there is no exact match.",
+    "check": "Check",
+    "apply": "Write values: {{count}}",
+    "written": "Values written: {{count}}",
+    "matchedByName": "Rows are matched by full name.",
+    "matchedByGithub": "Rows are matched by GitHub login.",
+    "detected": "Detected from the file - you can change it above.",
+    "sheetsWithoutColumn": "Sheets without the chosen column: {{sheets}}",
+    "sheetsWithoutGithub": "Sheets without a GitHub column: {{sheets}}",
+    "sheetError": "Sheet {{sheet}}: writing failed ({{error}})",
+    "status": {
+      "ok": "Will be written",
+      "written": "Written",
+      "error": "Write error",
+      "occupied": "Cell already filled",
+      "not_found": "Not found in the spreadsheet",
+      "ambiguous": "Several students found",
+      "duplicate": "Repeated in the file",
+      "no_column": "The student's sheet has no such column",
+      "invalid": "Invalid value"
+    },
+    "notes": {
+      "current": "now: {{value}}",
+      "sheets": "sheets: {{sheets}}",
+      "formula": "formulas are not written",
+      "too_long": "text too long",
+      "invalid": "unreadable"
+    },
+    "table": {
+      "line": "Line",
+      "key": "From file",
+      "value": "Value",
+      "student": "In spreadsheet",
+      "cell": "Cell",
+      "note": "Note"
+    },
+    "errors": {
+      "UNSUPPORTED_FILE": ".xlsx and .csv files are supported",
+      "FILE_TOO_LARGE": "The file is larger than 1 MB",
+      "TOO_MANY_ROWS": "The file has more than 2000 rows",
+      "EMPTY_FILE": "The file has no rows with a name or login",
+      "COLUMN_NOT_FOUND": "The chosen column is not on any sheet",
+      "BAD_KEY": "Unknown matching key",
+      "NO_SPREADSHEET": "The course has no Google spreadsheet",
+      "SHEETS_UNAVAILABLE": "Could not read the course spreadsheet, try again"
+    }
   }
 }

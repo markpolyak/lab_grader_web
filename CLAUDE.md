@@ -309,6 +309,24 @@ Grades a whole group for one lab in a single run, started from the admin lab lis
 - Reads the worksheet once via `get_all_values()` and writes grades in batches of 10: the per-cell
   helpers spend ~6 Sheets requests per student, over the 60 reads/minute quota for a group of 30.
 
+## Scores From a File (admin)
+
+Writes externally obtained results (a Moodle test, attendance) into the course spreadsheet - see
+`docs/SCORE_IMPORT_PLAN.md`; the teacher-facing description is in `docs/PROJECT_DESCRIPTION.md`.
+
+- Logic in `grading/score_import.py` (parse xlsx/csv/pasted text, match, plan, write, journal);
+  endpoints `GET /admin/courses/{id}/sheet-columns`, `POST .../score-import/preview` and `.../apply`
+  in `main.py` (`require_course_access`). Tests replace `main._open_score_import_spreadsheet`.
+- **Stateless and re-checked**: `apply` receives the parsed rows back from the frontend, validates
+  them like a file, re-reads the sheets and re-matches; only rows that are `ok` now are written.
+- **Only empty cells.** Exact normalized name match by default; partial match is by whole leading
+  words and only without an exact match; a row matching several students, or two rows reaching one
+  cell, is never written. GitHub logins match the `GitHub` column (row 1) case-insensitively.
+- Column: second row (`quiz_column`, dates by value), then the first row by exact text, never for a
+  date-like name (the first row holds lab deadlines).
+- Values: numbers via `format_score` + `USER_ENTERED`; text is written with a leading `'` so it
+  stays text; `=`/`+`/`@` text and xlsx formulas without a computed value are refused.
+
 ## Planned Features (specs)
 
 Designs are fully decided in the plans below; implement them as written, in this order
