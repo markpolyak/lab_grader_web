@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next";
 import { QuizMarkdown } from "../quiz-markdown";
 import {
   AnswerButton,
+  AnswerInput,
   Card,
   Countdown,
   Hint,
@@ -22,6 +23,8 @@ const API = "/api/v1/quiz";
 
 // Ошибки backend приходят стабильными кодами - переводим сами.
 const errorKey = (code) => `quiz.errors.${code}`;
+
+const isChoice = (kind) => !kind || kind === "single" || kind === "multiple";
 
 export const QuizStudent = () => {
   const { code } = useParams();
@@ -44,7 +47,9 @@ export const QuizStudent = () => {
       return false;
     }
   });
-  const [localAnswer, setLocalAnswer] = useState(null); // {question, option}
+  const [localAnswer, setLocalAnswer] = useState(null); // {question, answer}
+  // Not sent yet: ticked options (multiple choice) / typed text, per question
+  const [draft, setDraft] = useState({ question: null, picked: [], typed: "" });
   const [remaining, setRemaining] = useState(0);
   const deadlineRef = useRef(null);
 
@@ -142,7 +147,8 @@ export const QuizStudent = () => {
     }).catch(() => {});
   };
 
-  const answer = async (option) => {
+  // payload: {option} | {options: [...]} | {value: "..."} - by the question's kind
+  const answer = async (payload) => {
     if (!snapshot || pending) return;
     setPending(true);
     try {
@@ -150,10 +156,11 @@ export const QuizStudent = () => {
         method: "POST",
         credentials: "include",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ question: snapshot.question, option }),
+        body: JSON.stringify({ question: snapshot.question, ...payload }),
       });
       if (response.ok) {
-        setLocalAnswer({ question: snapshot.question, option });
+        const given = "option" in payload ? payload.option : "options" in payload ? [...payload.options].sort((a, b) => a - b) : payload.value.trim();
+        setLocalAnswer({ question: snapshot.question, answer: given });
       } else {
         const body = await response.json().catch(() => ({}));
         setError(body.detail || "unknown");
@@ -236,8 +243,27 @@ export const QuizStudent = () => {
     s.answer !== undefined && s.answer !== null
       ? s.answer
       : localAnswer && localAnswer.question === s.question
-        ? localAnswer.option
+        ? localAnswer.answer
         : null;
+  const kind = s.kind || "single";
+  const current = draft.question === s.question ? draft : { question: s.question, picked: [], typed: "" };
+  const updateDraft = (change) => setDraft({ ...current, ...change });
+  const open = s.state === "question" && answered === null;
+  const correctList = Array.isArray(s.correct) ? s.correct : [s.correct];
+  const mineList = Array.isArray(answered) ? answered : answered === null ? [] : [answered];
+
+  const precisionHint = () => {
+    if (!s.precision) return null;
+    if (s.precision.tolerance) return t("quiz.precisionTolerance", { tolerance: s.precision.tolerance });
+    return s.precision.decimals ? t("quiz.precisionDecimals", { digits: s.precision.decimals }) : t("quiz.precisionInteger");
+  };
+
+  const revealStatus = () => {
+    if (answered === null) return t("quiz.noAnswer");
+    if (s.answered_correctly) return t("quiz.correct");
+    if (kind === "multiple" && s.credit > 0) return t("quiz.partial", { percent: Math.round(s.credit * 100) });
+    return t("quiz.wrong");
+  };
 
   return (
     <Page>
@@ -248,7 +274,7 @@ export const QuizStudent = () => {
 
         {s.state === "lobby" && <Status>{t("quiz.waiting")}</Status>}
 
-        {(s.state === "question" || s.state === "reveal") && s.options && (
+        {(s.state === "question" || s.state === "reveal") && (s.options || !isChoice(kind)) && (
           <>
             <Hint>{t("quiz.questionOf", { n: s.question + 1, total: s.total })}</Hint>
             {s.state === "question" && <Countdown>{Math.ceil(remaining / 1000)}</Countdown>}
@@ -259,32 +285,74 @@ export const QuizStudent = () => {
             ) : (
               <Hint>{t("quiz.questionOnScreen")}</Hint>
             )}
-            {s.options.map((option) => {
-              const isCorrect = s.state === "reveal" && option.id === s.correct;
-              const isMine = answered === option.id;
-              return (
-                <AnswerButton
-                  key={option.id}
-                  disabled={s.state !== "question" || answered !== null || pending}
-                  $mine={isMine}
-                  $correct={isCorrect}
-                  $wrong={s.state === "reveal" && isMine && !isCorrect}
-                  onClick={() => answer(option.id)}
-                >
-                  <QuizMarkdown inline>{option.text}</QuizMarkdown>
-                </AnswerButton>
-              );
-            })}
-            {s.state === "question" && answered !== null && <Status>{t("quiz.accepted")}</Status>}
-            {s.state === "reveal" && (
-              <Status>
-                {answered === null
-                  ? t("quiz.noAnswer")
-                  : s.answered_correctly
-                    ? t("quiz.correct")
-                    : t("quiz.wrong")}
-              </Status>
+            {kind === "multiple" && s.state === "question" && answered === null && <Hint>{t("quiz.pickAll")}</Hint>}
+            {isChoice(kind) &&
+              s.options.map((option) => {
+                const isCorrect = s.state === "reveal" && correctList.includes(option.id);
+                const isMine = mineList.includes(option.id) || (answered === null && current.picked.includes(option.id));
+                return (
+                  <AnswerButton
+                    key={option.id}
+                    disabled={!open || pending}
+                    $mine={isMine}
+                    $correct={isCorrect}
+                    $wrong={s.state === "reveal" && isMine && !isCorrect}
+                    onClick={() => {
+                      if (kind !== "multiple") {
+                        answer({ option: option.id });
+                        return;
+                      }
+                      const picked = current.picked.includes(option.id)
+                        ? current.picked.filter((id) => id !== option.id)
+                        : [...current.picked, option.id];
+                      updateDraft({ picked });
+                    }}
+                  >
+                    {kind === "multiple" && <span aria-hidden="true">{isMine ? "☑ " : "☐ "}</span>}
+                    <QuizMarkdown inline>{option.text}</QuizMarkdown>
+                  </AnswerButton>
+                );
+              })}
+            {kind === "multiple" && open && (
+              <PrimaryButton disabled={current.picked.length === 0 || pending} onClick={() => answer({ options: current.picked })}>
+                {t("quiz.submit")}
+              </PrimaryButton>
             )}
+            {!isChoice(kind) && (
+              <form
+                style={{ display: "flex", flexDirection: "column", gap: 10 }}
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (open && current.typed.trim()) answer({ value: current.typed });
+                }}
+              >
+                {precisionHint() && open && <Hint>{precisionHint()}</Hint>}
+                <AnswerInput
+                  type="text"
+                  inputMode={kind === "number" ? "decimal" : "text"}
+                  autoComplete="off"
+                  autoCapitalize="off"
+                  spellCheck={false}
+                  maxLength={100}
+                  placeholder={t(kind === "number" ? "quiz.numberPlaceholder" : "quiz.textPlaceholder")}
+                  value={answered !== null ? String(answered) : current.typed}
+                  disabled={!open || pending}
+                  $correct={s.state === "reveal" && s.answered_correctly}
+                  $wrong={s.state === "reveal" && answered !== null && !s.answered_correctly}
+                  onChange={(e) => updateDraft({ typed: e.target.value })}
+                />
+                {open && (
+                  <PrimaryButton type="submit" disabled={!current.typed.trim() || pending}>
+                    {t("quiz.submit")}
+                  </PrimaryButton>
+                )}
+                {s.state === "reveal" && !s.answered_correctly && s.correct !== undefined && (
+                  <Status>{t("quiz.correctAnswer", { answer: s.correct })}</Status>
+                )}
+              </form>
+            )}
+            {s.state === "question" && answered !== null && <Status>{t("quiz.accepted")}</Status>}
+            {s.state === "reveal" && <Status>{revealStatus()}</Status>}
             {s.state === "reveal" && s.place && <Hint>{t("quiz.place", { place: s.place, of: s.of })}</Hint>}
             {s.state === "reveal" && s.next_in_ms !== null && s.next_in_ms !== undefined && s.question + 1 < s.total && (
               <Hint>{t("quiz.nextIn", { seconds: Math.ceil(remaining / 1000) })}</Hint>

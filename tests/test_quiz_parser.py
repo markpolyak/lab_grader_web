@@ -136,14 +136,9 @@ class TestBankErrors:
             "Вопрос 1.1, Вариант Б: 5 вариантов ответа (нужно 4)",
         ]
 
-    def test_two_marks_and_no_marks(self):
-        body = (
-            "### Вопрос 1.2, 50%\n**Вариант А:** Q?\n- a ✓\n- b ✓\n- c\n- d\n"
-            "### Вопрос 1.3, 50%\nQ?\n- a\n- b\n- c\n- d\n"
-        )
-        errors = self.errors(body)
-        assert any(e.startswith("Вопрос 1.2, Вариант А: отмечено правильных ответов - 2") for e in errors)
-        assert any(e.startswith("Вопрос 1.3: отмечено правильных ответов - 0") for e in errors)
+    def test_no_marks(self):
+        body = "### Вопрос 1.3, 50%\nQ?\n- a\n- b\n- c\n- d\n"
+        assert self.errors(body) == ["Вопрос 1.3: отмечено правильных ответов - 0 (нужен хотя бы один ✓)"]
 
     def test_empty_text(self):
         assert self.errors("### Вопрос 4.1\n**Вариант А:**\n- a ✓\n- b\n- c\n- d\n") == [
@@ -153,7 +148,7 @@ class TestBankErrors:
     def test_all_problems_listed_together(self):
         body = (
             "### Вопрос 1\n**Вариант А:**\n- a\n- b\n- c\n"
-            "### Вопрос 2\nQ?\n- a ✓\n- b ✓\n- c\n- d\n"
+            "### Вопрос 2\nQ?\n- a ✓\n- b\n- c\n"
         )
         assert len(self.errors(body)) == 4
 

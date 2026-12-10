@@ -213,6 +213,13 @@ Live multiple-choice quiz at the end of a lecture, scores written to the course 
   by `GET /quiz/{code}?t=` for the entry token currently in the QR (HMAC of a per-run secret and a
   15 s slot, current or previous slot accepted), and closes after question 1. Already joined
   students are never re-checked.
+- **Question kinds** (`docs/QUIZ_QUESTION_TYPES_PLAN.md`): single/multiple choice, number, text -
+  decided by the answer list, not by words (`grading/quiz.py:_build_variant`); all variants of a
+  question share a kind. `check_answer` validates the request field for the kind, `Variant.credit`
+  gives the share (partial for multiple choice) kept in `Participant.credit`; `Participant.correct`
+  is the fully correct ones. `, 60 с` in a heading sets that question's time - use
+  `QuizRun.seconds_for(i)`, never `settings.seconds_per_question`, for deadlines. Typed text never
+  goes to the projector.
 - **Pacing**: `reveal-seconds` (default 10, 0 = manual) - after reveal an `advance_task` moves to
   the next question / finish at `next_at` (`next_in_ms` in snapshots); `end_question` reveals
   early, `hold` cancels the auto-advance. Both timers are cancelled on any state change and re-armed

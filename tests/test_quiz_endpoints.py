@@ -561,7 +561,7 @@ class TestQuizFiles:
 
     def test_format_errors_listed(self, client):
         as_teacher(client)
-        response = upload(client, text="### Вопрос 1\n**Вариант А:** Q?\n- a ✓\n- b ✓\n- c\n")
+        response = upload(client, text="### Вопрос 1\n**Вариант А:**\n- a ✓\n- b\n- c\n")
         assert response.status_code == 400
         assert len(response.json()["errors"]) == 2
 
@@ -624,6 +624,8 @@ class TestRunsHttp:
         info = client.get(f"/quiz/{code}").json()
         assert info["state"] == "question" and "correct" not in info
         option = main_module.QUIZ_RUNS.get(run_id).variant(0).correct
+        typed = client.post(f"/quiz/{code}/answer", json={"question": 0, "value": "a"})
+        assert typed.status_code == 400 and typed.json()["detail"] == "WRONG_OPTION"
         assert client.post(f"/quiz/{code}/answer", json={"question": 0, "option": option}).json() == {"accepted": True}
         again = client.post(f"/quiz/{code}/answer", json={"question": 0, "option": option})
         assert again.status_code == 409 and again.json()["detail"] == "ALREADY_ANSWERED"
@@ -1426,3 +1428,120 @@ class TestLeaderboardHttp:
         upload(client)
         info = client.post("/admin/courses/os/quizzes/lecture-5/runs", json={"leaderboard": False}).json()
         assert main_module.QUIZ_RUNS.get(info["run_id"]).leaderboard is False
+
+
+# ---------------------------------------------------------------------------
+# Question kinds (docs/QUIZ_QUESTION_TYPES_PLAN.md): multiple choice, number, text
+# ---------------------------------------------------------------------------
+
+TYPED_BANK = """# Типы
+
+### Вопрос 1 — множественный, 25%
+Какие?
+- a ✓
+- b ✓
+- c
+- d
+
+### Вопрос 2 — число, 25%, 60 с
+Сколько?
+- 2/3 ≈ **0.667** ✓
+
+### Вопрос 3 — термин, 25%
+Как называется?
+- **зомби** ✓
+- zombie ✓
+
+### Вопрос 4 — одиночный, 25%
+Один?
+- a
+- b ✓
+- c
+- d
+"""
+
+
+def make_typed_quiz():
+    return parse_quiz(TYPED_BANK, {"short-name": "К6", "max-points": 4, "seconds-per-question": 20})
+
+
+@pytest.mark.anyio
+class TestQuestionKinds:
+    @pytest.fixture
+    async def run(self, manager):
+        run = await manager.open("os", {}, "k6", make_typed_quiz())
+        for login in ("alice", "Bob", "carol"):
+            await manager.join(run, login)
+        await manager.start(run)
+        return run
+
+    async def test_multiple_choice_partial_and_distribution(self, manager, run, clock):
+        assert await manager.answer(run, "alice", 0, options=[1, 0]) is True
+        assert await manager.answer(run, "Bob", 0, options=[0]) is False
+        assert await manager.answer(run, "carol", 0, options=[0, 2]) is False
+        student = run.student_snapshot("Bob", clock.now)
+        assert student["kind"] == "multiple" and len(student["options"]) == 4
+        assert "correct" not in student and student["answer"] == [0]
+        await manager.reveal_if_due(run, 0, force=True)
+        student = run.student_snapshot("Bob", clock.now)
+        assert student["correct"] == [0, 1] and student["credit"] == 0.5
+        assert student["answered_correctly"] is False
+        projector = run.projector_snapshot(clock.now)
+        assert projector["distribution"] == [3, 1, 1, 0] and projector["correct"] == [0, 1]
+        assert run.participants["bob"].credit == {0: 0.5}
+        assert run.score_of(run.participants["bob"]) == 0.5
+        # Partial points count in the standings
+        assert [p.entry.login for _, p, _, _ in run.ranking()] == ["alice", "Bob", "carol"]
+
+    async def test_number_has_own_time_and_tolerance(self, manager, run, clock):
+        await manager.reveal_if_due(run, 0, force=True)
+        await manager.next(run)
+        assert run.deadline == clock.now + 60
+        student = run.student_snapshot("alice", clock.now)
+        assert student["kind"] == "number" and "options" not in student
+        assert student["precision"] == {"decimals": 3} and student["seconds"] == 60
+        clock.now += 50  # past the quiz's 20 s, within the question's 60 s
+        with pytest.raises(QuizRunError) as e:
+            await manager.answer(run, "alice", 1, value="2/3")
+        assert e.value.code == "BAD_NUMBER"
+        assert await manager.answer(run, "alice", 1, value="0,6667") is True  # the attempt was not spent
+        assert await manager.answer(run, "Bob", 1, value="0.67") is False
+        assert await manager.answer(run, "carol", 1, value="0,670") is False
+        await manager.reveal_if_due(run, 1, force=True)
+        projector = run.projector_snapshot(clock.now)
+        assert projector["correct"] == "0.667" and projector["right"] == 1
+        assert projector["wrong_numbers"] == [{"value": "0.67", "count": 2}]
+        assert "options" not in projector
+
+    async def test_text_answers_not_on_projector(self, manager, run, clock):
+        for i in range(2):
+            await manager.reveal_if_due(run, i, force=True)
+            await manager.next(run)
+        assert await manager.answer(run, "alice", 2, value="Zombie.") is True
+        assert await manager.answer(run, "Bob", 2, value="что-то") is False
+        await manager.reveal_if_due(run, 2, force=True)
+        projector = run.projector_snapshot(clock.now)
+        assert projector["correct"] == "зомби" and projector["right"] == 1
+        assert "что-то" not in json.dumps(projector, ensure_ascii=False)
+        assert run.student_snapshot("Bob", clock.now)["answer"] == "что-то"
+
+    async def test_wrong_field_for_kind(self, manager, run):
+        for kwargs in ({"option": 0}, {"value": "a"}, {"options": [7]}):
+            with pytest.raises(QuizRunError) as e:
+                await manager.answer(run, "alice", 0, **kwargs)
+            assert e.value.code == "WRONG_OPTION" and e.value.status == 400
+        assert await manager.answer(run, "alice", 0, options=[0, 1]) is True
+
+    async def test_recovery_keeps_typed_answers_and_shares(self, manager, run, recorder, clock, tmp_path):
+        await manager.answer(run, "Bob", 0, options=[0])
+        await manager.reveal_if_due(run, 0, force=True)
+        await manager.next(run)
+        clock.now += 30
+        await manager.answer(run, "alice", 1, value="0.667")
+        new = QuizRunManager(recorder.read, recorder.write, log_dir=str(tmp_path / "logs"), clock=clock)
+        (recovered,) = await new.recover(lambda c: {"name": c})
+        assert recovered.deadline == run.deadline
+        assert recovered.participants["bob"].answers == {0: [0]}
+        assert recovered.participants["bob"].credit == {0: 0.5}
+        assert recovered.participants["alice"].answers == {1: "0.667"}
+        assert recovered.participants["alice"].answer_seconds[1] == 30

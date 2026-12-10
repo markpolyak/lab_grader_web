@@ -375,24 +375,34 @@ export const QuizList = () => {
               <div key={qi} style={{ marginBottom: 24 }}>
                 <h3 style={{ margin: "0 0 4px" }}>
                   {question.label} · {t("quizAdmin.points", { points: question.points })}
+                  {question.kind && question.kind !== "single" && ` · ${t(`quizAdmin.kinds.${question.kind}`)}`}
+                  {question.seconds && ` · ${t("quizAdmin.projector.seconds", { seconds: question.seconds })}`}
                 </h3>
                 {question.subtitle && <div style={{ color: "#777" }}>{question.subtitle}</div>}
                 {question.variants.map((variant, vi) => (
                   <div key={vi} style={{ margin: "8px 0 8px 12px" }}>
                     {variant.label && <strong>{variant.label}</strong>}
                     <QuizMarkdown>{variant.text}</QuizMarkdown>
-                    <ol type="A" style={{ margin: 0 }}>
-                      {variant.options.map((option, oi) => (
-                        <li
-                          key={oi}
-                          style={{ fontWeight: oi === variant.correct ? 700 : 400 }}
-                          title={LETTERS[oi]}
-                        >
-                          <QuizMarkdown inline>{option}</QuizMarkdown>
-                          {oi === variant.correct && " ✓"}
-                        </li>
-                      ))}
-                    </ol>
+                    {variant.options.length > 0 && (
+                      <ol type="A" style={{ margin: 0 }}>
+                        {variant.options.map((option, oi) => {
+                          const right = (variant.correct_options || [variant.correct]).includes(oi);
+                          return (
+                            <li key={oi} style={{ fontWeight: right ? 700 : 400 }} title={LETTERS[oi]}>
+                              <QuizMarkdown inline>{option}</QuizMarkdown>
+                              {right && " ✓"}
+                            </li>
+                          );
+                        })}
+                      </ol>
+                    )}
+                    {variant.answers && (
+                      <div>
+                        {t("quizAdmin.accepted")}: <strong>{variant.answers.join(" · ")}</strong>
+                        {variant.kind === "number" &&
+                          ` (${variant.tolerance === "0" ? t("quizAdmin.exact") : `± ${variant.tolerance}`})`}
+                      </div>
+                    )}
                   </div>
                 ))}
               </div>

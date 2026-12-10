@@ -104,6 +104,42 @@ export const AnswerButton = styled.button`
     `}
 `;
 
+export const AnswerInput = styled.input`
+  min-height: 56px;
+  width: 100%;
+  box-sizing: border-box;
+  padding: 12px;
+  border-radius: 10px;
+  border: 2px solid #ccc;
+  background: #fff;
+  font-size: 20px;
+  color: #222;
+
+  &:focus {
+    outline: none;
+    border-color: #1976d2;
+  }
+
+  &:disabled {
+    color: #222;
+    -webkit-text-fill-color: #222;
+    opacity: 1;
+  }
+
+  ${(p) =>
+    p.$correct &&
+    css`
+      border-color: #2e7d32;
+      background: #e3f6e5;
+    `}
+  ${(p) =>
+    p.$wrong &&
+    css`
+      border-color: ${colors.error};
+      background: #fdeaea;
+    `}
+`;
+
 export const PrimaryButton = styled.button`
   display: block;
   text-align: center;
@@ -115,6 +151,11 @@ export const PrimaryButton = styled.button`
   color: #fff;
   font-size: 17px;
   cursor: pointer;
+
+  &:disabled {
+    opacity: 0.5;
+    cursor: default;
+  }
 `;
 
 export const OfflineBadge = styled.div`

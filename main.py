@@ -3538,8 +3538,11 @@ async def quiz_visibility(request: Request, code: str, body: QuizJoinRequest):
 
 
 class QuizAnswer(BaseModel):
+    """One of `option` (single choice), `options` (multiple choice), `value` (number, text)."""
     question: int
-    option: int
+    option: int | None = None
+    options: list[int] | None = Field(default=None, max_length=8)
+    value: str | None = Field(default=None, max_length=200)
 
 
 @app.post("/quiz/{code}/answer")
@@ -3550,7 +3553,7 @@ async def quiz_answer(request: Request, code: str, body: QuizAnswer):
     if login is None:
         raise HTTPException(status_code=401, detail="SESSION_REQUIRED")
     try:
-        await QUIZ_RUNS.answer(run, login, body.question, body.option)
+        await QUIZ_RUNS.answer(run, login, body.question, body.option, options=body.options, value=body.value)
     except QuizRunError as e:
         return _quiz_error(e)
     return {"accepted": True}

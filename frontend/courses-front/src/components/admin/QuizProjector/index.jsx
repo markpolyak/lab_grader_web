@@ -298,11 +298,29 @@ export const QuizProjector = () => {
           <div style={styles.big}>
             <QuizMarkdown>{snap.text}</QuizMarkdown>
           </div>
-          {snap.in_room && snap.state === "question" && (
+          {snap.in_room && snap.state === "question" && (!snap.kind || snap.kind === "single" || snap.kind === "multiple") && (
             <p style={styles.muted}>{t("quizAdmin.projector.answersOnPhones")}</p>
           )}
+          {snap.state === "question" && snap.kind && snap.kind !== "single" && (
+            <p style={styles.muted}>{t(`quizAdmin.projector.kindHint.${snap.kind}`)}</p>
+          )}
+          {snap.state === "reveal" && (snap.kind === "number" || snap.kind === "text") && (
+            <div style={{ ...styles.option(true), fontSize: 28 }}>
+              <div style={{ flex: 1 }}>{t("quizAdmin.projector.correctAnswer", { answer: snap.correct })}</div>
+              <span>{t("quizAdmin.projector.correctOf", { correct: snap.right, answered: snap.answered })}</span>
+            </div>
+          )}
+          {snap.state === "reveal" && snap.wrong_numbers && snap.wrong_numbers.length > 0 && (
+            <p style={{ fontSize: 22 }}>
+              {t("quizAdmin.projector.wrongNumbers", {
+                list: snap.wrong_numbers.map((w) => `${w.value} (${w.count})`).join(", "),
+              })}
+            </p>
+          )}
           {(snap.options || []).map((option) => {
-            const correct = snap.state === "reveal" && option.id === snap.correct;
+            const correct =
+              snap.state === "reveal" &&
+              (Array.isArray(snap.correct) ? snap.correct.includes(option.id) : option.id === snap.correct);
             const count = snap.distribution ? snap.distribution[option.id] : null;
             return (
               <div key={option.id} style={styles.option(correct)}>

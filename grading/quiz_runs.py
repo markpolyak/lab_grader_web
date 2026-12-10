@@ -29,7 +29,21 @@ from typing import Callable
 
 from gspread.utils import ValueInputOption, rowcol_to_a1
 
-from grading.quiz import Quiz, QuizFormatError, build_quiz_file, format_points, parse_quiz, student_score
+from grading.quiz import (
+    CHOICE_KINDS,
+    MULTIPLE,
+    NUMBER,
+    SINGLE,
+    AnswerError,
+    Quiz,
+    QuizFormatError,
+    build_quiz_file,
+    check_answer,
+    format_points,
+    parse_number,
+    parse_quiz,
+    student_score,
+)
 from grading.score import format_score
 from grading.sheets_client import cell_from_grid
 
@@ -43,6 +57,13 @@ FINISHED_CODE_TTL_SECONDS = 3600
 FIRST_STUDENT_ROW = 3
 HEADER_ROW = 2
 OPTION_LETTERS = "ABCD"
+# Which field of the answer request each question kind takes
+_ANSWER_FIELD = {SINGLE: "option", MULTIPLE: "options", NUMBER: "value", "text": "value"}
+ANSWER_ERRORS = {
+    "WRONG_OPTION": "Нет такого варианта ответа",
+    "BAD_NUMBER": "Введите число: цифры, точка или запятая",
+    "TOO_LONG": "Слишком длинный ответ",
+}
 LEADERBOARD_AFTER_QUESTION = 5
 LEADERBOARD_FINAL = 10
 LOBBY_NAMES = 30
@@ -258,13 +279,20 @@ class RunLog:
 class Participant:
     entry: RosterEntry
     joined_at: float
-    # question index -> option id (its position in the file)
-    answers: dict[int, int] = field(default_factory=dict)
-    correct: set[int] = field(default_factory=set)
+    # question index -> the answer: an option id (its position in the file),
+    # a sorted list of option ids (multiple choice) or the typed text
+    answers: dict[int, object] = field(default_factory=dict)
+    # question index -> share of its points (0..1; partial for multiple choice)
+    credit: dict[int, float] = field(default_factory=dict)
     # question index -> seconds from the question's start to the answer (server time)
     answer_seconds: dict[int, float] = field(default_factory=dict)
     # The student asked not to be named on the projector (their place stays)
     hidden: bool = False
+
+    @property
+    def correct(self) -> set[int]:
+        """Questions answered fully correctly."""
+        return {q for q, share in self.credit.items() if share >= 1}
 
     @property
     def display_name(self) -> str | None:
@@ -325,7 +353,7 @@ class QuizRun:
         points = self.points()
         rows = []
         for p in self.participants.values():
-            score = round(sum(points[q] for q in p.correct if q < len(points)), 6)
+            score = round(student_score(points, p.credit), 6)
             seconds = round(sum(p.answer_seconds.get(q, 0.0) for q in p.correct), 3)
             rows.append((score, seconds, p))
         rows.sort(key=lambda r: (-r[0], r[1], r[2].joined_at))
@@ -419,7 +447,10 @@ class QuizRun:
         return self.quiz.question_points()
 
     def score_of(self, participant: Participant) -> float:
-        return student_score(self.points(), participant.correct)
+        return student_score(self.points(), participant.credit)
+
+    def seconds_for(self, i: int) -> int:
+        return self.quiz.seconds_for(i) if 0 <= i < len(self.quiz.questions) else self.quiz.settings.seconds_per_question
 
     def bump(self) -> None:
         self.version += 1
@@ -442,7 +473,7 @@ class QuizRun:
             "title": self.quiz.settings.title,
             "question": self.question_index,
             "total": self.total,
-            "seconds": self.quiz.settings.seconds_per_question,
+            "seconds": self.seconds_for(self.question_index),
             "remaining_ms": self.remaining_ms(now),
             "next_in_ms": (
                 max(0, int((self.next_at - now) * 1000))
@@ -462,13 +493,20 @@ class QuizRun:
             if not self.in_room:
                 # In the room only, the question is on the projector, not on the phone.
                 data["text"] = variant.text
-            data["options"] = [{"id": o, "text": variant.options[o]} for o in order]
+            data["kind"] = variant.kind
+            if variant.kind in CHOICE_KINDS:
+                data["options"] = [{"id": o, "text": variant.options[o]} for o in order]
+            precision = variant.precision()
+            if precision is not None:
+                data["precision"] = precision
             answer = participant.answers.get(i) if participant else None
             data["answer"] = answer
             if self.state == REVEAL:
                 # The correct answer leaves the server only after the deadline.
-                data["correct"] = variant.correct
-                data["answered_correctly"] = answer is not None and answer == variant.correct
+                data["correct"] = variant.correct_answer()
+                share = participant.credit.get(i, 0.0) if participant and answer is not None else 0.0
+                data["answered_correctly"] = answer is not None and share >= 1
+                data["credit"] = round(share, 4)
         if self.state == FINISHED and participant:
             data["score"] = format_points(self.score_of(participant))
             data["max_points"] = format_points(self.quiz.settings.max_points)
@@ -523,7 +561,8 @@ class QuizRun:
             i = self.question_index
             variant = self.variant(i, "-")
             data["text"] = variant.text
-            if not self.in_room or self.state == REVEAL:
+            data["kind"] = variant.kind
+            if variant.kind in CHOICE_KINDS and (not self.in_room or self.state == REVEAL):
                 # In the room only the answers are on the phones (each in its own
                 # order); the projector shows them with the correct one at reveal.
                 data["options"] = [
@@ -531,12 +570,20 @@ class QuizRun:
                 ]
             data["answered"] = sum(1 for p in self.participants.values() if i in p.answers)
             if self.state == REVEAL:
-                data["correct"] = variant.correct
-                counts = [0] * len(variant.options)
-                for p in self.participants.values():
-                    if i in p.answers:
-                        counts[p.answers[i]] += 1
-                data["distribution"] = counts
+                data["correct"] = variant.correct_answer()
+                answered = [p for p in self.participants.values() if i in p.answers]
+                if variant.kind in CHOICE_KINDS:
+                    # Multiple choice: how many students ticked each option
+                    counts = [0] * len(variant.options)
+                    for p in answered:
+                        chosen = p.answers[i]
+                        for o in (chosen if isinstance(chosen, list) else [chosen]):
+                            counts[o] += 1
+                    data["distribution"] = counts
+                else:
+                    data["right"] = sum(1 for p in answered if p.credit.get(i, 0.0) >= 1)
+                    if variant.kind == NUMBER:
+                        data["wrong_numbers"] = self.frequent_wrong_numbers(i, answered)
         if self.state == FINISHED:
             scores = [self.score_of(p) for p in self.participants.values()]
             data["summary"] = {
@@ -548,6 +595,23 @@ class QuizRun:
             data["writing"] = self.writing
             data["write_report"] = self.write_report
         return data
+
+    def frequent_wrong_numbers(self, i: int, answered: list["Participant"], limit: int = 3) -> list[dict]:
+        """
+        The most frequent wrong numbers for question i - a reason to go over the
+        mistake. Numbers only: typed text is never put on the projector.
+        """
+        counts: dict = {}
+        for p in answered:
+            if p.credit.get(i, 0.0) >= 1:
+                continue
+            value = parse_number(p.answers[i])
+            if value is None:
+                continue
+            key = value.normalize()
+            counts[key] = counts.get(key, 0) + 1
+        top = sorted(counts.items(), key=lambda item: (-item[1], item[0]))[:limit]
+        return [{"value": format(v, "f"), "count": n} for v, n in top]
 
     def warnings(self) -> list[str]:
         missing = self.roster.sheets_without_column
@@ -754,7 +818,7 @@ class QuizRunManager:
         run.state = QUESTION
         run.question_index = i
         run.asked = i + 1
-        run.deadline = now + run.quiz.settings.seconds_per_question
+        run.deadline = now + run.seconds_for(i)
         run.next_at = None
         self._cancel_advance(run)
         run.log.write("question", question=i, deadline=run.deadline)
@@ -928,8 +992,13 @@ class QuizRunManager:
         if not entry_ok:
             raise QuizRunError("ENTRY_REQUIRED", 403, "Отсканируйте QR-код с экрана в аудитории ещё раз")
 
-    async def answer(self, run: QuizRun, login: str, question: int, option: int) -> bool:
-        """Record an answer. Returns whether it is correct (not shown before reveal)."""
+    async def answer(self, run: QuizRun, login: str, question: int, option=None, *,
+                     options: list | None = None, value: str | None = None) -> bool:
+        """
+        Record an answer: `option` (single choice), `options` (multiple choice)
+        or `value` (number, text). Returns whether it is fully correct (not
+        shown before reveal).
+        """
         received = self.clock()
         async with self.lock:
             participant = run.participants.get(login.casefold())
@@ -937,30 +1006,36 @@ class QuizRunManager:
                 raise QuizRunError("NOT_JOINED", 409, "Сначала подключитесь к квизу")
             if run.state == QUESTION and run.deadline is not None and received > run.deadline + ANSWER_GRACE_SECONDS:
                 self._expire_locked(run)
+            given = {"option": option, "options": options, "value": value}
             if run.state == REVEAL and question == run.question_index:
-                self._log_answer(run, participant, question, option, received, accepted=False)
+                self._log_answer(run, participant, question, given, received, accepted=False)
                 raise QuizRunError("TOO_LATE", 410, "Время на ответ вышло")
             if run.state != QUESTION or question != run.question_index:
                 raise QuizRunError("WRONG_QUESTION", 400, "Этот вопрос сейчас не задан")
             variant = run.variant(question, participant.entry.login)
-            if not isinstance(option, int) or not 0 <= option < len(variant.options):
-                raise QuizRunError("WRONG_OPTION", 400, "Нет такого варианта ответа")
+            try:
+                stored = check_answer(variant, option=option, options=options, value=value)
+            except AnswerError as e:
+                raise QuizRunError(e.code, 400, ANSWER_ERRORS[e.code]) from None
             if question in participant.answers:
                 raise QuizRunError("ALREADY_ANSWERED", 409, "Ответ на этот вопрос уже принят")
-            participant.answers[question] = option
-            started = run.deadline - run.quiz.settings.seconds_per_question
+            participant.answers[question] = stored
+            started = run.deadline - run.seconds_for(question)
             participant.answer_seconds[question] = max(0.0, received - started)
-            correct = option == variant.correct
-            if correct:
-                participant.correct.add(question)
-            self._log_answer(run, participant, question, option, received, accepted=True, correct=correct)
+            share = variant.credit(stored)
+            participant.credit[question] = share
+            self._log_answer(run, participant, question, {_ANSWER_FIELD[variant.kind]: stored}, received,
+                             accepted=True, correct=share >= 1, credit=share)
             run.bump()
-            return correct
+            return share >= 1
 
-    def _log_answer(self, run, participant, question, option, received, accepted, correct=None):
+    def _log_answer(self, run, participant, question, given, received, accepted, correct=None, credit=None):
+        fields = {k: v for k, v in given.items() if v is not None}
+        if credit is not None:
+            fields["credit"] = credit
         run.log.write(
             "answer", login=participant.entry.login, question=question,
-            variant=run.variant(question, participant.entry.login).label, option=option,
+            variant=run.variant(question, participant.entry.login).label, **fields,
             received=received, accepted=accepted, correct=correct,
         )
 
@@ -1083,11 +1158,14 @@ class QuizRunManager:
                 elif kind == "answer" and e.get("accepted"):
                     participant = run.participants.get(e["login"].casefold())
                     if participant is not None:
-                        participant.answers[e["question"]] = e["option"]
-                        started = run.deadline - run.quiz.settings.seconds_per_question
-                        participant.answer_seconds[e["question"]] = max(0.0, e["received"] - started)
-                        if e.get("correct"):
-                            participant.correct.add(e["question"])
+                        q = e["question"]
+                        participant.answers[q] = next(
+                            e[k] for k in ("option", "options", "value") if e.get(k) is not None
+                        )
+                        started = run.deadline - run.seconds_for(q)
+                        participant.answer_seconds[q] = max(0.0, e["received"] - started)
+                        # Logs before the question kinds have only `correct`
+                        participant.credit[q] = float(e["credit"]) if "credit" in e else (1.0 if e.get("correct") else 0.0)
                 elif kind == "finish":
                     run.state, run.ended_at = FINISHED, e["ts"]
                 elif kind == "cancel":

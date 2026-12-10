@@ -15,13 +15,21 @@ variant letters) are in the course's language:
   is the rest of that line and everything up to the first list item;
 - `- ` list items - the answer options; the correct one ends with ` ✓`.
 
+The kind of a question follows from its list (docs/QUIZ_QUESTION_TYPES_PLAN.md
+§2): 4 items with one ✓ - single choice, with two or three - multiple choice;
+every item marked - an entered answer (one numeric item - a number, otherwise
+text, each item an accepted answer). A `, 60 с` part of the heading sets the
+time for that question.
+
 Lines inside fenced code blocks are never structure.
 """
 from __future__ import annotations
 
 import math
 import re
+import unicodedata
 from dataclasses import dataclass, field
+from decimal import Decimal, InvalidOperation
 
 import yaml
 
@@ -35,6 +43,19 @@ REVEAL_MIN, REVEAL_MAX, REVEAL_DEFAULT = 0, 120, 10
 _FENCE_RE = re.compile(r"^\s*(```|~~~)")
 _HEADING_RE = re.compile(r"^(#{1,6})\s+(.*?)\s*#*\s*$")
 _WEIGHT_RE = re.compile(r"(\d+(?:[.,]\d+)?)\s*%\s*$")
+_WEIGHT_PART_RE = re.compile(r"(\d+(?:[.,]\d+)?)\s*%")
+_SECONDS_PART_RE = re.compile(r"(\d+)\s*(?:с|сек|s|sec)\.?", re.IGNORECASE)
+_BOLD_RE = re.compile(r"\*\*(.+?)\*\*")
+_TOLERANCE_RE = re.compile(r"^\s*(?:±|\+-|\+/-)\s*(\S+)")
+_NUMBER_RE = re.compile(r"^([+-]?)(\d*)(?:[.,](\d+))?$")
+_NUMBER_SPACES_RE = re.compile(r"[\s\u00a0\u2009\u202f']")
+_INVISIBLE_RE = re.compile("[\u00ad\u200b\u200c\u200d\u2060\ufeff]")
+_TEXT_EDGES = " \t\"'«»„“”`.,;:!?"
+MAX_TEXT_ANSWER = 100
+
+SINGLE, MULTIPLE, NUMBER, TEXT = "single", "multiple", "number", "text"
+CHOICE_KINDS = (SINGLE, MULTIPLE)
+KIND_NAMES = {SINGLE: "одиночный выбор", MULTIPLE: "множественный выбор", NUMBER: "число", TEXT: "текст"}
 _VARIANT_RE = re.compile(r"^\*\*([^*\n]+?)\s*:\s*\*\*\s*(.*)$")
 _OPTION_RE = re.compile(r"^\s*[-*+]\s+(.*)$")
 _ITALIC_RE = re.compile(r"^\*(?!\*)\S")
@@ -53,13 +74,67 @@ class QuizFormatError(ValueError):
 class Variant:
     label: str | None
     text: str
+    # Choice: the 4 options; number/text: () - the student types the answer
     options: tuple[str, ...]
+    # Single choice: the correct option; -1 for the other kinds
     correct: int
+    kind: str = SINGLE
+    # Choice: every correct option (one for single choice)
+    correct_options: tuple[int, ...] = ()
+    # Number/text: the accepted answers as written in the file
+    answers: tuple[str, ...] = ()
+    # Number: the value and the allowed deviation
+    number: Decimal | None = None
+    tolerance: Decimal | None = None
+
+    @property
+    def decimals(self) -> int:
+        """Digits after the separator in the written numeric answer."""
+        return _decimals(self.answers[0]) if self.kind == NUMBER and self.answers else 0
+
+    def precision(self) -> dict | None:
+        """What the phone may say about the expected number - never the number itself."""
+        if self.kind != NUMBER:
+            return None
+        if self.tolerance is not None and self.tolerance != _default_tolerance(self.decimals):
+            return {"tolerance": format(self.tolerance.normalize(), "f")}
+        return {"decimals": self.decimals}
+
+    def correct_answer(self):
+        """The correct answer as the snapshots show it after the reveal."""
+        if self.kind == SINGLE:
+            return self.correct
+        if self.kind == MULTIPLE:
+            return list(self.correct_options)
+        return self.answers[0]
+
+    def credit(self, answer) -> float:
+        """
+        Share of the question's points for an answer (§4 of the plan): 0 or 1,
+        partial for multiple choice. `answer` - an option id, a list of option
+        ids, or the typed text; validated by `check_answer` first.
+        """
+        if self.kind == SINGLE:
+            return 1.0 if answer == self.correct else 0.0
+        if self.kind == MULTIPLE:
+            chosen, right = set(answer), set(self.correct_options)
+            return max(0.0, (len(chosen & right) - len(chosen - right)) / len(right))
+        if self.kind == NUMBER:
+            value = parse_number(answer)
+            return 1.0 if value is not None and abs(value - self.number) <= self.tolerance else 0.0
+        accepted = {normalize_text_answer(a) for a in self.answers}
+        return 1.0 if normalize_text_answer(answer) in accepted else 0.0
 
     def to_dict(self, with_answer: bool = True) -> dict:
-        data = {"label": self.label, "text": self.text, "options": list(self.options)}
+        data = {"label": self.label, "text": self.text, "options": list(self.options), "kind": self.kind}
         if with_answer:
             data["correct"] = self.correct
+            if self.kind == MULTIPLE:
+                data["correct_options"] = list(self.correct_options)
+            if self.kind in (NUMBER, TEXT):
+                data["answers"] = list(self.answers)
+            if self.kind == NUMBER:
+                data["tolerance"] = format(self.tolerance.normalize(), "f")
         return data
 
 
@@ -69,12 +144,20 @@ class Question:
     subtitle: str | None
     weight: float | None
     variants: tuple[Variant, ...]
+    # Seconds for this question from its heading; None - the quiz's setting
+    seconds: int | None = None
+
+    @property
+    def kind(self) -> str:
+        return self.variants[0].kind if self.variants else SINGLE
 
     def to_dict(self) -> dict:
         return {
             "label": self.label,
             "subtitle": self.subtitle,
             "weight": self.weight,
+            "seconds": self.seconds,
+            "kind": self.kind,
             "variants": [v.to_dict() for v in self.variants],
         }
 
@@ -113,6 +196,10 @@ class Quiz:
 
     def question_points(self) -> list[float]:
         return question_points(self.questions, self.settings.max_points)
+
+    def seconds_for(self, i: int) -> int:
+        """Time for question i: its own (`, 60 с` in the heading) or the quiz's."""
+        return self.questions[i].seconds or self.settings.seconds_per_question
 
 
 # ---------------------------------------------------------------------------
@@ -247,9 +334,39 @@ def _structural_lines(body: str):
         yield line, in_code
 
 
+def _heading_params(heading: str) -> tuple[str, float | None, int | None]:
+    """
+    `Вопрос 2.2 — Тип 3 (вычисление), 15%, 60 с` -> (`Вопрос 2.2 — Тип 3 (вычисление)`, 15.0, 60).
+    The weight and the seconds are trailing comma-separated parts, in any order;
+    a weight at the very end without a comma is also accepted.
+    """
+    parts = heading.split(",")
+    weight = seconds = None
+    while len(parts) > 1:
+        part = parts[-1].strip()
+        match = _WEIGHT_PART_RE.fullmatch(part)
+        if match and weight is None:
+            weight = float(match.group(1).replace(",", "."))
+            parts.pop()
+            continue
+        match = _SECONDS_PART_RE.fullmatch(part)
+        if match and seconds is None:
+            seconds = int(match.group(1))
+            parts.pop()
+            continue
+        break
+    rest = ",".join(parts)
+    if weight is None:
+        match = _WEIGHT_RE.search(rest)
+        if match:
+            weight = float(match.group(1).replace(",", "."))
+            rest = rest[: match.start()]
+    return rest.strip().rstrip(",").strip(), weight, seconds
+
+
 def _question_label(heading: str) -> str:
     """`Вопрос 1.1 — Тип 1 (одиночный выбор), 25%` -> `Вопрос 1.1` (for error messages)."""
-    label = _WEIGHT_RE.sub("", heading).strip().rstrip(",").strip()
+    label = _heading_params(heading)[0]
     for separator in (" — ", " – ", " - "):
         if separator in label:
             label = label.split(separator, 1)[0]
@@ -257,8 +374,113 @@ def _question_label(heading: str) -> str:
 
 
 def _parse_weight(heading: str) -> float | None:
-    match = _WEIGHT_RE.search(heading)
-    return float(match.group(1).replace(",", ".")) if match else None
+    return _heading_params(heading)[1]
+
+
+# ---------------------------------------------------------------------------
+# Typed answers (docs/QUIZ_QUESTION_TYPES_PLAN.md §3)
+# ---------------------------------------------------------------------------
+
+
+def parse_number(text) -> Decimal | None:
+    """
+    A typed number: optional sign, digits, `.` or `,` as the separator; spaces
+    between digit groups are ignored. Anything else (`3/4`, `1e3`) - None.
+
+    >>> parse_number("1 024,5")
+    Decimal('1024.5')
+    >>> parse_number("−0.25")
+    Decimal('-0.25')
+    >>> parse_number("1e3") is None
+    True
+    """
+    if not isinstance(text, str):
+        return None
+    cleaned = _NUMBER_SPACES_RE.sub("", text.strip()).replace("−", "-")
+    match = _NUMBER_RE.match(cleaned)
+    if not match or not (match.group(2) or match.group(3)):
+        return None
+    try:
+        return Decimal(f"{match.group(1)}{match.group(2) or '0'}.{match.group(3) or '0'}")
+    except InvalidOperation:
+        return None
+
+
+def _decimals(text: str) -> int:
+    cleaned = _NUMBER_SPACES_RE.sub("", text.strip())
+    match = _NUMBER_RE.match(cleaned.replace("−", "-"))
+    return len(match.group(3) or "") if match else 0
+
+
+def _default_tolerance(decimals: int) -> Decimal:
+    """Half a unit of the last written digit; an integer answer must match exactly."""
+    return Decimal(5).scaleb(-(decimals + 1)) if decimals > 0 else Decimal(0)
+
+
+def normalize_text_answer(text) -> str:
+    """
+    Case, ё/е, spacing, quotes, backticks and trailing punctuation do not matter.
+
+    >>> normalize_text_answer("  «Зомби-процесс».") == normalize_text_answer("зомби-процесс")
+    True
+    >>> normalize_text_answer("`fork()`")
+    'fork()'
+    """
+    if not isinstance(text, str):
+        return ""
+    text = _INVISIBLE_RE.sub("", unicodedata.normalize("NFC", text)).casefold().replace("ё", "е")
+    return " ".join(text.strip(_TEXT_EDGES).split())
+
+
+def _item_answer(item: str) -> tuple[str, str]:
+    """
+    The answer of a list item and what follows it: the last `**bold**` part
+    if there is one (the rest is the working), otherwise the whole item.
+    """
+    bold = list(_BOLD_RE.finditer(item))
+    if bold:
+        last = bold[-1]
+        return last.group(1).strip(), item[last.end():]
+    return item.strip(), ""
+
+
+class AnswerError(ValueError):
+    """An answer that does not fit the question: `code` - WRONG_OPTION, BAD_NUMBER or TOO_LONG."""
+
+    def __init__(self, code: str):
+        self.code = code
+        super().__init__(code)
+
+
+def check_answer(variant: Variant, option=None, options=None, value=None):
+    """
+    Validate an answer for the variant's kind and return it in the stored
+    form: an option id, a sorted list of option ids, or the typed text.
+
+    Raises:
+        AnswerError
+    """
+    if variant.kind == SINGLE:
+        if options is not None or value is not None or isinstance(option, bool) \
+                or not isinstance(option, int) or not 0 <= option < len(variant.options):
+            raise AnswerError("WRONG_OPTION")
+        return option
+    if variant.kind == MULTIPLE:
+        if option is not None or value is not None or not isinstance(options, list) or not options:
+            raise AnswerError("WRONG_OPTION")
+        if any(isinstance(o, bool) or not isinstance(o, int) or not 0 <= o < len(variant.options) for o in options):
+            raise AnswerError("WRONG_OPTION")
+        if len(set(options)) != len(options):
+            raise AnswerError("WRONG_OPTION")
+        return sorted(options)
+    if option is not None or options is not None or not isinstance(value, str) or not value.strip():
+        raise AnswerError("WRONG_OPTION")
+    value = value.strip()
+    if len(value) > MAX_TEXT_ANSWER:
+        raise AnswerError("TOO_LONG")
+    if variant.kind == NUMBER and parse_number(value) is None:
+        raise AnswerError("BAD_NUMBER")
+    return value
 
 
 def _clean(lines: list[str]) -> str:
@@ -315,25 +537,77 @@ def _parse_question(heading: str, lines: list[tuple[str, bool]], errors: list[st
             text_lines.append(line)
 
         text = _clean(text_lines)
-        correct = [i for i, option in enumerate(options) if option.endswith(CORRECT_MARK)]
+        marked = [i for i, option in enumerate(options) if option.endswith(CORRECT_MARK)]
         options = [o[: -len(CORRECT_MARK)].rstrip() if o.endswith(CORRECT_MARK) else o for o in options]
 
         if not text.strip():
             errors.append(f"{where}: пустой текст вопроса")
-        if len(options) != OPTIONS_PER_QUESTION:
-            errors.append(f"{where}: {len(options)} вариантов ответа (нужно {OPTIONS_PER_QUESTION})")
-        if len(correct) != 1:
-            errors.append(
-                f"{where}: отмечено правильных ответов - {len(correct)} (нужен ровно один {CORRECT_MARK})"
-            )
-        variants.append(Variant(
-            label=variant_label, text=text, options=tuple(options), correct=correct[0] if correct else -1,
-        ))
+        variant = _build_variant(where, variant_label, text, options, marked, errors)
+        if variant is not None:
+            if variants and variant.kind != variants[0].kind:
+                first = variants[0]
+                errors.append(
+                    f"{where}: тип ответа - {KIND_NAMES[variant.kind]}, у "
+                    f"{first.label or 'первого варианта'} - {KIND_NAMES[first.kind]} "
+                    "(у всех вариантов вопроса должен быть один тип)"
+                )
+            variants.append(variant)
 
-    if not variants:
+    if not chunks:
         errors.append(f"{label}: нет ни текста вопроса, ни вариантов ответа")
 
-    return Question(label=label, subtitle=subtitle, weight=_parse_weight(heading), variants=tuple(variants))
+    _, weight, seconds = _heading_params(heading)
+    if seconds is not None and not SECONDS_MIN <= seconds <= SECONDS_MAX:
+        errors.append(f"{label}: время {seconds} с (допустимо от {SECONDS_MIN} до {SECONDS_MAX})")
+    return Question(label=label, subtitle=subtitle, weight=weight, variants=tuple(variants), seconds=seconds)
+
+
+def _build_variant(where, label, text, options, marked, errors) -> Variant | None:
+    """The kind follows from the list (§2 of the plan); None - the variant is invalid (errors added)."""
+    count = len(options)
+    if count and len(marked) == count:
+        answers, tolerance_text = [], None
+        for item in options:
+            answer, after = _item_answer(item)
+            if not answer:
+                errors.append(f"{where}: пустой ответ")
+                return None
+            match = _TOLERANCE_RE.match(after)
+            if match:
+                tolerance_text = match.group(1)
+            answers.append(answer)
+        number = parse_number(answers[0]) if count == 1 else None
+        if number is None:
+            if tolerance_text is not None:
+                errors.append(f"{where}: допуск ± бывает только у числового ответа")
+                return None
+            return Variant(label=label, text=text, options=(), correct=-1, kind=TEXT, answers=tuple(answers))
+        if tolerance_text is not None:
+            tolerance = parse_number(tolerance_text)
+            if tolerance is None or tolerance < 0:
+                errors.append(f"{where}: допуск «{tolerance_text}» - не число")
+                return None
+        else:
+            tolerance = _default_tolerance(_decimals(answers[0]))
+        return Variant(
+            label=label, text=text, options=(), correct=-1, kind=NUMBER,
+            answers=tuple(answers), number=number, tolerance=tolerance,
+        )
+
+    valid = True
+    if count != OPTIONS_PER_QUESTION:
+        errors.append(f"{where}: {count} вариантов ответа (нужно {OPTIONS_PER_QUESTION})")
+        valid = False
+    if not marked:
+        errors.append(f"{where}: отмечено правильных ответов - 0 (нужен хотя бы один {CORRECT_MARK})")
+        valid = False
+    if not valid:
+        return None
+    kind = SINGLE if len(marked) == 1 else MULTIPLE
+    return Variant(
+        label=label, text=text, options=tuple(options), correct=marked[0] if kind == SINGLE else -1,
+        kind=kind, correct_options=tuple(marked),
+    )
 
 
 def parse_question_bank(body: str) -> tuple[str | None, tuple[Question, ...]]:
@@ -417,6 +691,12 @@ def format_points(value: float) -> str:
     return "0" if text in ("", "-0") else text
 
 
-def student_score(points: list[float], correct_questions) -> float:
-    """Sum of the points of the questions answered correctly (others - including unasked ones - give 0)."""
-    return sum(points[i] for i in set(correct_questions) if 0 <= i < len(points))
+def student_score(points: list[float], credit) -> float:
+    """
+    Sum of the question points times the student's share for each (§4 of the
+    types plan); unanswered and unasked questions give 0. `credit` - a mapping
+    question -> share, or an iterable of fully correct questions.
+    """
+    if not isinstance(credit, dict):
+        credit = {i: 1.0 for i in set(credit)}
+    return sum(points[i] * share for i, share in credit.items() if 0 <= i < len(points))
