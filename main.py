@@ -3254,7 +3254,11 @@ async def admin_get_quiz(
     points = quiz.question_points()
     return {
         **_quiz_summary(quiz_id, quiz),
-        "items": [{**q.to_dict(), "points": format_points(p)} for q, p in zip(quiz.questions, points)],
+        # A pool `×K` is shown once
+        "items": [
+            {**q.to_dict(), "points": format_points(p)}
+            for q, p in zip(quiz.questions, points) if q.slot == 0
+        ],
     }
 
 

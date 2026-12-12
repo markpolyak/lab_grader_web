@@ -275,6 +275,16 @@ class RunLog:
 # ---------------------------------------------------------------------------
 
 
+def choose_variants(quiz: Quiz, rng: random.Random) -> list[int]:
+    """The variant everyone gets for each question; a pool `×K` gets K different ones."""
+    choice: list[int] = []
+    for question in quiz.questions:
+        if question.slot == 0:
+            drawn = rng.sample(range(len(question.variants)), question.pick)
+        choice.append(drawn[question.slot])
+    return choice
+
+
 @dataclass
 class Participant:
     entry: RosterEntry
@@ -427,11 +437,16 @@ class QuizRun:
         or - for a test (`variants-per-student`) - the student's own, stable
         across reconnects.
         """
-        count = len(self.quiz.questions[i].variants)
+        question = self.quiz.questions[i]
+        count = len(question.variants)
         if not self.per_student or count == 1:
             return self.variant_choice[i]
         if not login:
             raise ValueError("variants differ per student - a login is required")
+        if question.pick > 1:
+            # A pool: the student's own K different questions of the topic
+            rng = random.Random(f"{self.run_id}:{login.casefold()}:{question.group}:pick")
+            return rng.sample(range(count), question.pick)[question.slot]
         return random.Random(f"{self.run_id}:{login.casefold()}:{i}:variant").randrange(count)
 
     def variant(self, i: int, login: str | None = None):
@@ -543,7 +558,7 @@ class QuizRun:
             # No common text to show: everyone has their own variant. The
             # projector shows progress, then how each variant went.
             i = self.question_index
-            data["label"] = self.quiz.questions[i].label
+            data["label"] = self.quiz.questions[i].display_label
             data["answered"] = sum(1 for p in self.participants.values() if i in p.answers)
             if self.state == REVEAL:
                 stats = {}
@@ -728,7 +743,7 @@ class QuizRunManager:
                 course_name=str(course_info.get("name", course_id)),
                 quiz_id=quiz_id,
                 quiz=quiz,
-                variant_choice=[self.rng.randrange(len(q.variants)) for q in quiz.questions],
+                variant_choice=choose_variants(quiz, self.rng),
                 roster=roster,
                 log=RunLog(self.log_dir, course_id, run_id, self.clock),
                 created_at=self.clock(),

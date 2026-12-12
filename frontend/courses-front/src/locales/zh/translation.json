@@ -437,7 +437,8 @@
       "text": "文本"
     },
     "accepted": "答案",
-    "exact": "精确"
+    "exact": "精确",
+    "pick": "从 {{pool}} 道题中抽取 {{pick}} 道不同的题，每题计分"
   },
   "scoreImport": {
     "back": "← 返回实验列表",

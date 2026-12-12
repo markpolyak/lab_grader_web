@@ -434,7 +434,8 @@
       "text": "text"
     },
     "accepted": "Answer",
-    "exact": "exact"
+    "exact": "exact",
+    "pick": "{{pick}} different questions of a pool of {{pool}}, points for each"
   },
   "scoreImport": {
     "back": "← Back to labs",

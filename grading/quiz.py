@@ -19,7 +19,8 @@ The kind of a question follows from its list (docs/QUIZ_QUESTION_TYPES_PLAN.md
 §2): 4 items with one ✓ - single choice, with two or three - multiple choice;
 every item marked - an entered answer (one numeric item - a number, otherwise
 text, each item an accepted answer). A `, 60 с` part of the heading sets the
-time for that question.
+time for that question; `, ×2` turns the question into a pool: its variants are
+questions on one topic, and the quiz asks 2 different ones of them.
 
 Lines inside fenced code blocks are never structure.
 """
@@ -28,7 +29,7 @@ from __future__ import annotations
 import math
 import re
 import unicodedata
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from decimal import Decimal, InvalidOperation
 
 import yaml
@@ -45,6 +46,7 @@ _HEADING_RE = re.compile(r"^(#{1,6})\s+(.*?)\s*#*\s*$")
 _WEIGHT_RE = re.compile(r"(\d+(?:[.,]\d+)?)\s*%\s*$")
 _WEIGHT_PART_RE = re.compile(r"(\d+(?:[.,]\d+)?)\s*%")
 _SECONDS_PART_RE = re.compile(r"(\d+)\s*(?:с|сек|s|sec)\.?", re.IGNORECASE)
+_PICK_PART_RE = re.compile(r"[×xх*]\s*(\d+)", re.IGNORECASE)
 _BOLD_RE = re.compile(r"\*\*(.+?)\*\*")
 _TOLERANCE_RE = re.compile(r"^\s*(?:±|\+-|\+/-)\s*(\S+)")
 _NUMBER_RE = re.compile(r"^([+-]?)(\d*)(?:[.,](\d+))?$")
@@ -146,6 +148,16 @@ class Question:
     variants: tuple[Variant, ...]
     # Seconds for this question from its heading; None - the quiz's setting
     seconds: int | None = None
+    # A pool (`, ×K` in the heading): K different variants are asked as K
+    # questions; this one is number `slot` of them, the first is at index
+    # `group` of Quiz.questions.
+    pick: int = 1
+    slot: int = 0
+    group: int = 0
+
+    @property
+    def display_label(self) -> str:
+        return self.label if self.pick == 1 else f"{self.label} ({self.slot + 1}/{self.pick})"
 
     @property
     def kind(self) -> str:
@@ -158,6 +170,7 @@ class Question:
             "weight": self.weight,
             "seconds": self.seconds,
             "kind": self.kind,
+            "pick": self.pick,
             "variants": [v.to_dict() for v in self.variants],
         }
 
@@ -334,14 +347,14 @@ def _structural_lines(body: str):
         yield line, in_code
 
 
-def _heading_params(heading: str) -> tuple[str, float | None, int | None]:
+def _heading_params(heading: str) -> tuple[str, float | None, int | None, int | None]:
     """
-    `Вопрос 2.2 — Тип 3 (вычисление), 15%, 60 с` -> (`Вопрос 2.2 — Тип 3 (вычисление)`, 15.0, 60).
-    The weight and the seconds are trailing comma-separated parts, in any order;
-    a weight at the very end without a comma is also accepted.
+    `Тема 2 — Тип 3 (вычисление), 15%, 60 с, ×2` -> (`Тема 2 — Тип 3 (вычисление)`, 15.0, 60, 2).
+    The weight, the seconds and the pool size are trailing comma-separated
+    parts, in any order; a weight at the very end without a comma is also accepted.
     """
     parts = heading.split(",")
-    weight = seconds = None
+    weight = seconds = pick = None
     while len(parts) > 1:
         part = parts[-1].strip()
         match = _WEIGHT_PART_RE.fullmatch(part)
@@ -354,6 +367,11 @@ def _heading_params(heading: str) -> tuple[str, float | None, int | None]:
             seconds = int(match.group(1))
             parts.pop()
             continue
+        match = _PICK_PART_RE.fullmatch(part)
+        if match and pick is None:
+            pick = int(match.group(1))
+            parts.pop()
+            continue
         break
     rest = ",".join(parts)
     if weight is None:
@@ -361,7 +379,7 @@ def _heading_params(heading: str) -> tuple[str, float | None, int | None]:
         if match:
             weight = float(match.group(1).replace(",", "."))
             rest = rest[: match.start()]
-    return rest.strip().rstrip(",").strip(), weight, seconds
+    return rest.strip().rstrip(",").strip(), weight, seconds, pick
 
 
 def _question_label(heading: str) -> str:
@@ -556,10 +574,14 @@ def _parse_question(heading: str, lines: list[tuple[str, bool]], errors: list[st
     if not chunks:
         errors.append(f"{label}: нет ни текста вопроса, ни вариантов ответа")
 
-    _, weight, seconds = _heading_params(heading)
+    _, weight, seconds, pick = _heading_params(heading)
     if seconds is not None and not SECONDS_MIN <= seconds <= SECONDS_MAX:
         errors.append(f"{label}: время {seconds} с (допустимо от {SECONDS_MIN} до {SECONDS_MAX})")
-    return Question(label=label, subtitle=subtitle, weight=weight, variants=tuple(variants), seconds=seconds)
+    if pick is not None and not 1 <= pick <= len(chunks):
+        errors.append(f"{label}: ×{pick}, а вопросов в пуле {len(chunks)} (нужно от 1 до {len(chunks)})")
+        pick = None
+    return Question(label=label, subtitle=subtitle, weight=weight, variants=tuple(variants), seconds=seconds,
+                    pick=pick or 1)
 
 
 def _build_variant(where, label, text, options, marked, errors) -> Variant | None:
@@ -649,7 +671,17 @@ def parse_question_bank(body: str) -> tuple[str | None, tuple[Question, ...]]:
         errors.insert(0, "В файле нет вопросов (заголовков ###)")
     if errors:
         raise QuizFormatError(errors)
-    return title, tuple(questions)
+    return title, _expand_pools(questions)
+
+
+def _expand_pools(questions) -> tuple[Question, ...]:
+    """A pool `×K` becomes K questions in a row (slots), each with the pool's weight and time."""
+    expanded: list[Question] = []
+    for question in questions:
+        start = len(expanded)
+        for slot in range(question.pick):
+            expanded.append(replace(question, slot=slot, group=start))
+    return tuple(expanded)
 
 
 def parse_quiz(text: str, overrides: dict | None = None) -> Quiz:

@@ -377,6 +377,8 @@ export const QuizList = () => {
                   {question.label} · {t("quizAdmin.points", { points: question.points })}
                   {question.kind && question.kind !== "single" && ` · ${t(`quizAdmin.kinds.${question.kind}`)}`}
                   {question.seconds && ` · ${t("quizAdmin.projector.seconds", { seconds: question.seconds })}`}
+                  {question.pick > 1 &&
+                    ` · ${t("quizAdmin.pick", { pick: question.pick, pool: question.variants.length })}`}
                 </h3>
                 {question.subtitle && <div style={{ color: "#777" }}>{question.subtitle}</div>}
                 {question.variants.map((variant, vi) => (

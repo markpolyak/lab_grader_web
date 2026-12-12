@@ -168,3 +168,39 @@ class TestChecks:
     def test_student_score_with_shares(self):
         assert student_score([1.0, 2.0, 1.0], {0: 1.0, 1: 0.5}) == 2.0
         assert student_score([1.0, 2.0], {1}) == 2.0
+
+
+POOL = (
+    "### Тема 1 — Процессы, 10%, 90 с, ×2\n"
+    "**Вопрос 1:** П1?\n- a ✓\n- b\n- c\n- d\n"
+    "**Вопрос 2:** П2?\n- a\n- b ✓\n- c\n- d\n"
+    "**Вопрос 3:** П3?\n- a\n- b\n- c ✓\n- d\n"
+    "### Тема 2, 20%\nОдин?\n- a ✓\n- b\n- c\n- d\n"
+)
+
+
+class TestPools:
+    def test_pool_expands_into_slots(self):
+        _, questions = parse_question_bank(POOL)
+        assert len(questions) == 3
+        first, second, single = questions
+        assert (first.pick, first.slot, first.group) == (2, 0, 0)
+        assert (second.pick, second.slot, second.group) == (2, 1, 0)
+        assert (single.pick, single.slot, single.group) == (1, 0, 2)
+        assert first.seconds == second.seconds == 90 and first.weight == second.weight == 10
+        assert first.label == "Тема 1" and second.display_label == "Тема 1 (2/2)"
+        assert single.display_label == "Тема 2"
+
+    def test_pick_variants_of_syntax(self):
+        for part in ("×2", "x2", "х2", "*2", "× 2"):
+            _, questions = parse_question_bank(f"### Т, {part}\n**А:** Q?\n- 1 ✓\n**Б:** Q?\n- 2 ✓\n")
+            assert len(questions) == 2, part
+
+    def test_pool_too_small(self):
+        assert errors("### Т, ×3\n**А:** Q?\n- 1 ✓\n**Б:** Q?\n- 2 ✓\n") == [
+            "Т: ×3, а вопросов в пуле 2 (нужно от 1 до 2)"
+        ]
+
+    def test_points_per_slot(self):
+        quiz = parse_quiz("---\ntitle: Т\nshort-name: К1\nmax-points: 4\n---\n" + POOL)
+        assert quiz.question_points() == [1.0, 1.0, 2.0]

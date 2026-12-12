@@ -1545,3 +1545,42 @@ class TestQuestionKinds:
         assert recovered.participants["bob"].credit == {0: 0.5}
         assert recovered.participants["alice"].answers == {1: "0.667"}
         assert recovered.participants["alice"].answer_seconds[1] == 30
+
+
+POOL_BANK = """# Пул
+
+### Тема 1, ×3
+""" + "".join(f"**Вопрос {n}:** Q{n}?\n- a ✓\n- b\n- c\n- d\n" for n in range(1, 6)) + """
+### Тема 2
+Один?
+- a ✓
+- b
+- c
+- d
+"""
+
+
+def make_pool_quiz(per_student):
+    return parse_quiz(POOL_BANK, {"short-name": "К7", "max-points": 4, "variants-per-student": per_student})
+
+
+@pytest.mark.anyio
+class TestPools:
+    async def test_shared_run_asks_different_questions_of_the_pool(self, manager):
+        for _ in range(10):
+            run = await manager.open("os", {}, "k7", make_pool_quiz(False))
+            assert len(set(run.variant_choice[:3])) == 3
+            await manager.cancel(run)
+
+    async def test_each_student_gets_own_different_questions(self, manager, recorder, clock):
+        logins = [f"s{n}" for n in range(30)]
+        recorder.roster = roster_of(*logins, read_at=clock.now)
+        run = await manager.open("os", {}, "k7", make_pool_quiz(True))
+        sets = set()
+        for login in logins:
+            picked = [run.variant_index(i, login) for i in range(3)]
+            assert len(set(picked)) == 3, picked
+            assert picked == [run.variant_index(i, login.upper()) for i in range(3)]  # stable
+            sets.add(tuple(picked))
+        assert len(sets) > 10
+        assert run.projector_snapshot(clock.now)["total"] == 4

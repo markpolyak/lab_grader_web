@@ -219,7 +219,9 @@ Live multiple-choice quiz at the end of a lecture, scores written to the course 
   gives the share (partial for multiple choice) kept in `Participant.credit`; `Participant.correct`
   is the fully correct ones. `, 60 с` in a heading sets that question's time - use
   `QuizRun.seconds_for(i)`, never `settings.seconds_per_question`, for deadlines. Typed text never
-  goes to the projector.
+  goes to the projector. `, ×K` makes a pool: the parser expands it into K questions
+  (`Question.pick/slot/group`), each student gets K different variants
+  (`QuizRun.variant_index`), a shared run K different ones (`choose_variants`).
 - **Pacing**: `reveal-seconds` (default 10, 0 = manual) - after reveal an `advance_task` moves to
   the next question / finish at `next_at` (`next_in_ms` in snapshots); `end_question` reveals
   early, `hold` cancels the auto-advance. Both timers are cancelled on any state change and re-armed
