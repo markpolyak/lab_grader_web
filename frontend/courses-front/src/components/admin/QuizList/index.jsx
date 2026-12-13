@@ -26,7 +26,7 @@ import { nextSort, readSortCookie, sortCookie, sortQuizzes } from "./sort";
 // Квизы курса (docs/QUIZ_PLAN.md §10.2): список, загрузка банка вопросов с
 // параметрами, предпросмотр с правильными ответами, удаление, запуск.
 
-const LETTERS = "ABCD";
+const LETTERS = "ABCDEFGH";
 
 async function api(url, options) {
   const response = await fetch(url, { credentials: "include", ...options });

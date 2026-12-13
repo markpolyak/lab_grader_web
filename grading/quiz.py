@@ -16,8 +16,8 @@ variant letters) are in the course's language:
 - `- ` list items - the answer options; the correct one ends with ` ✓`.
 
 The kind of a question follows from its list (docs/QUIZ_QUESTION_TYPES_PLAN.md
-§2): 4 items with one ✓ - single choice, with two or three - multiple choice;
-every item marked - an entered answer (one numeric item - a number, otherwise
+§2): 2-8 items with one ✓ - single choice, with several but not all - multiple
+choice; every item marked - an entered answer (one numeric item - a number, otherwise
 text, each item an accepted answer). A `, 60 с` part of the heading sets the
 time for that question; `, ×2` turns the question into a pool: its variants are
 questions on one topic, and the quiz asks 2 different ones of them.
@@ -35,7 +35,7 @@ from decimal import Decimal, InvalidOperation
 import yaml
 
 CORRECT_MARK = "✓"
-OPTIONS_PER_QUESTION = 4
+OPTIONS_MIN, OPTIONS_MAX = 2, 8
 SECONDS_MIN, SECONDS_MAX, SECONDS_DEFAULT = 5, 300, 20
 # How long the correct answer stays on screen before the next question starts
 # by itself; 0 - only by the teacher's button.
@@ -76,7 +76,7 @@ class QuizFormatError(ValueError):
 class Variant:
     label: str | None
     text: str
-    # Choice: the 4 options; number/text: () - the student types the answer
+    # Choice: the 2-8 options; number/text: () - the student types the answer
     options: tuple[str, ...]
     # Single choice: the correct option; -1 for the other kinds
     correct: int
@@ -617,8 +617,8 @@ def _build_variant(where, label, text, options, marked, errors) -> Variant | Non
         )
 
     valid = True
-    if count != OPTIONS_PER_QUESTION:
-        errors.append(f"{where}: {count} вариантов ответа (нужно {OPTIONS_PER_QUESTION})")
+    if not OPTIONS_MIN <= count <= OPTIONS_MAX:
+        errors.append(f"{where}: {count} вариантов ответа (нужно от {OPTIONS_MIN} до {OPTIONS_MAX})")
         valid = False
     if not marked:
         errors.append(f"{where}: отмечено правильных ответов - 0 (нужен хотя бы один {CORRECT_MARK})")

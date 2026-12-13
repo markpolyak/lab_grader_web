@@ -69,6 +69,18 @@ class TestKinds:
         assert question.variants[0].answers == ("зомби", "зомби-процесс", "zombie")
         assert question.seconds == 40 and question.weight == 10
 
+    def test_two_to_eight_options(self):
+        two = one("### В\nQ?\n- да ✓\n- нет\n")
+        assert two.kind == SINGLE and two.variants[0].options == ("да", "нет")
+        three = one("### В\nQ?\n- a\n- b ✓\n- c\n")
+        assert three.kind == SINGLE and three.variants[0].correct == 1
+        eight = "".join(f"- o{i}{' ✓' if i in (0, 7) else ''}\n" for i in range(8))
+        question = one("### В\nQ?\n" + eight)
+        assert question.kind == MULTIPLE and question.variants[0].correct_options == (0, 7)
+        assert check_answer(question.variants[0], options=[7]) == [7]
+        # Variants of one question may differ in the number of options
+        assert one("### В\n**А:** Q?\n- a ✓\n- b\n**Б:** Q?\n- a\n- b\n- c ✓\n").kind == SINGLE
+
     def test_four_marks_are_text(self):
         assert one("### В\nQ?\n- a ✓\n- b ✓\n- c ✓\n- d ✓\n").kind == TEXT
 
@@ -89,8 +101,13 @@ class TestFormatErrors:
             "(у всех вариантов вопроса должен быть один тип)"
         ]
 
-    def test_three_items_one_mark(self):
-        assert errors("### В\nQ?\n- a ✓\n- b\n- c\n") == ["В: 3 вариантов ответа (нужно 4)"]
+    def test_option_count_bounds(self):
+        assert errors("### В\nQ?\n- a\n") == [
+            "В: 1 вариантов ответа (нужно от 2 до 8)",
+            "В: отмечено правильных ответов - 0 (нужен хотя бы один ✓)",
+        ]
+        nine = "".join(f"- o{i}{' ✓' if i == 0 else ''}\n" for i in range(9))
+        assert errors("### В\nQ?\n" + nine) == ["В: 9 вариантов ответа (нужно от 2 до 8)"]
 
     def test_empty_answer(self):
         assert errors("### В\nQ?\n- **  ** ✓\n") == ["В: пустой ответ"]

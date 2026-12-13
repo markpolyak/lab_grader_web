@@ -193,8 +193,8 @@ Live multiple-choice quiz at the end of a lecture, scores written to the course 
 
 - **Files**: `quizzes/{course_id}/{quiz_id}.md` in the `CourseStore` - a `course-maker`
   `quiz_questions.md` bank with the parameters in a front matter. Parsing and scoring:
-  `grading/quiz.py` (structural parsing, fenced code is never structure; exactly 4 options and
-  one `✓` per variant; every error listed at once).
+  `grading/quiz.py` (structural parsing, fenced code is never structure; 2-8 options per
+  choice variant; every error listed at once).
 - **Runs**: `grading/quiz_runs.py:QuizRunManager` (`main.QUIZ_RUNS`) - in memory, single backend
   process, mutated only on the event loop under one `asyncio.Lock`. The server owns time
   (deadline + 1 s grace); the correct answer is not in any snapshot before `reveal`. Option order

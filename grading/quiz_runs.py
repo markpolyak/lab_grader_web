@@ -56,7 +56,7 @@ ROSTER_REREAD_SECONDS = 60
 FINISHED_CODE_TTL_SECONDS = 3600
 FIRST_STUDENT_ROW = 3
 HEADER_ROW = 2
-OPTION_LETTERS = "ABCD"
+OPTION_LETTERS = "ABCDEFGH"
 # Which field of the answer request each question kind takes
 _ANSWER_FIELD = {SINGLE: "option", MULTIPLE: "options", NUMBER: "value", "text": "value"}
 ANSWER_ERRORS = {

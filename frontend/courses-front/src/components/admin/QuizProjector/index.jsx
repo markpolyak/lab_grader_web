@@ -8,7 +8,7 @@ import { QuizMarkdown } from "../../quiz-markdown";
 // отсчётом, правильный ответ и распределение, итог и запись в таблицу.
 // «Завершить» и «Отменить» доступны всё время, пока квиз идёт.
 
-const BAR_COLORS = ["#1976d2", "#9c27b0", "#ef6c00", "#00897b"];
+const BAR_COLORS = ["#1976d2", "#9c27b0", "#ef6c00", "#00897b", "#c2185b", "#5d4037", "#3949ab", "#689f38"];
 
 const styles = {
   page: { minHeight: "100vh", padding: "72px 32px 32px", boxSizing: "border-box", background: "#fff" },

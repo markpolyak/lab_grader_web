@@ -126,14 +126,15 @@ class TestBankErrors:
             parse_question_bank(body)
         return exc.value.errors
 
-    def test_three_and_five_options(self):
+    def test_one_and_nine_options(self):
         body = (
-            "### Вопрос 1.1, 50%\n**Вариант А:** Q?\n- a ✓\n- b\n- c\n"
-            "**Вариант Б:** Q?\n- a ✓\n- b\n- c\n- d\n- e\n"
+            "### Вопрос 1.1, 50%\n**Вариант А:** Q?\n- a\n"
+            "**Вариант Б:** Q?\n- a ✓\n- b\n- c\n- d\n- e\n- f\n- g\n- h\n- i\n"
         )
         assert self.errors(body) == [
-            "Вопрос 1.1, Вариант А: 3 вариантов ответа (нужно 4)",
-            "Вопрос 1.1, Вариант Б: 5 вариантов ответа (нужно 4)",
+            "Вопрос 1.1, Вариант А: 1 вариантов ответа (нужно от 2 до 8)",
+            "Вопрос 1.1, Вариант А: отмечено правильных ответов - 0 (нужен хотя бы один ✓)",
+            "Вопрос 1.1, Вариант Б: 9 вариантов ответа (нужно от 2 до 8)",
         ]
 
     def test_no_marks(self):
@@ -147,8 +148,8 @@ class TestBankErrors:
 
     def test_all_problems_listed_together(self):
         body = (
-            "### Вопрос 1\n**Вариант А:**\n- a\n- b\n- c\n"
-            "### Вопрос 2\nQ?\n- a ✓\n- b\n- c\n"
+            "### Вопрос 1\n**Вариант А:**\n- a\n"
+            "### Вопрос 2\nQ?\n- a ✓\n" + "- b\n" * 8
         )
         assert len(self.errors(body)) == 4
 

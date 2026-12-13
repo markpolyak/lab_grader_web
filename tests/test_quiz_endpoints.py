@@ -561,7 +561,7 @@ class TestQuizFiles:
 
     def test_format_errors_listed(self, client):
         as_teacher(client)
-        response = upload(client, text="### Вопрос 1\n**Вариант А:**\n- a ✓\n- b\n- c\n")
+        response = upload(client, text="### Вопрос 1\n**Вариант А:**\n- a ✓\n" + "- b\n" * 8)
         assert response.status_code == 400
         assert len(response.json()["errors"]) == 2
 
@@ -1545,6 +1545,49 @@ class TestQuestionKinds:
         assert recovered.participants["bob"].credit == {0: 0.5}
         assert recovered.participants["alice"].answers == {1: "0.667"}
         assert recovered.participants["alice"].answer_seconds[1] == 30
+
+
+EIGHT_BANK = """# Восемь
+
+### Вопрос 1 — восемь вариантов, 50%
+Какой?
+- o0
+- o1
+- o2
+- o3
+- o4
+- o5
+- o6
+- o7 ✓
+
+### Вопрос 2 — да или нет, 50%
+Верно?
+- да ✓
+- нет
+"""
+
+
+@pytest.mark.anyio
+async def test_eight_and_two_options(manager, clock):
+    quiz = parse_quiz(EIGHT_BANK, {"short-name": "К8", "max-points": 2, "seconds-per-question": 20})
+    run = await manager.open("os", {}, "k8", quiz)
+    await manager.join(run, "alice")
+    await manager.join(run, "Bob")
+    await manager.start(run)
+    student = run.student_snapshot("alice", clock.now)
+    assert sorted(o["id"] for o in student["options"]) == list(range(8))
+    assert await manager.answer(run, "alice", 0, option=7) is True
+    assert await manager.answer(run, "Bob", 0, option=3) is False
+    await manager.reveal_if_due(run, 0, force=True)
+    projector = run.projector_snapshot(clock.now)
+    assert [o["letter"] for o in projector["options"]] == list("ABCDEFGH")
+    assert projector["correct"] == 7 and projector["distribution"] == [0, 0, 0, 1, 0, 0, 0, 1]
+    await manager.next(run)
+    assert len(run.student_snapshot("Bob", clock.now)["options"]) == 2
+    assert await manager.answer(run, "Bob", 1, option=1) is False
+    with pytest.raises(QuizRunError) as e:
+        await manager.answer(run, "alice", 1, option=2)
+    assert e.value.code == "WRONG_OPTION"
 
 
 POOL_BANK = """# Пул
