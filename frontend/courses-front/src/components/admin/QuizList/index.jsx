@@ -262,8 +262,8 @@ export const QuizList = () => {
   return (
     <Container>
       <Panel>
-        <BackButton onClick={() => navigate(`/admin/courses/${courseId}/labs`)}>
-          {t("quizAdmin.back")}
+        <BackButton onClick={() => navigate("/admin/courses")}>
+          {t("adminLabs.back")}
         </BackButton>
         <PageTitle>{t("quizAdmin.title")}</PageTitle>
 

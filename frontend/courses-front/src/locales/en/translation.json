@@ -438,7 +438,6 @@
     "pick": "{{pick}} different questions of a pool of {{pool}}, points for each"
   },
   "scoreImport": {
-    "back": "← Back to labs",
     "title": "Scores from a file",
     "link": "Scores from a file",
     "intro": "A file or text: the first column is a full name or a GitHub login, the second one a value (empty means 1). Only empty cells of the chosen column are written.",

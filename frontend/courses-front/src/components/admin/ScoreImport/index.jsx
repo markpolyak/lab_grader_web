@@ -175,7 +175,7 @@ export const ScoreImport = () => {
   return (
     <Container>
       <Panel>
-        <BackButton onClick={() => navigate(`/admin/courses/${courseId}/labs`)}>{t("scoreImport.back")}</BackButton>
+        <BackButton onClick={() => navigate("/admin/courses")}>{t("adminLabs.back")}</BackButton>
         <PageTitle>{t("scoreImport.title")}</PageTitle>
         <p style={{ color: "#555", marginTop: 0 }}>{t("scoreImport.intro")}</p>
 
