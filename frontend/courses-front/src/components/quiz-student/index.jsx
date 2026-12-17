@@ -29,8 +29,6 @@ const isChoice = (kind) => !kind || kind === "single" || kind === "multiple";
 export const QuizStudent = () => {
   const { code } = useParams();
   const [searchParams] = useSearchParams();
-  // In the room only: the short-lived code from the projector's QR (?t=...)
-  const entryToken = searchParams.get("t") || "";
   const { t } = useTranslation();
 
   const [info, setInfo] = useState(null);       // GET /quiz/{code}
@@ -55,12 +53,7 @@ export const QuizStudent = () => {
 
   const load = useCallback(async () => {
     try {
-      const query = entryToken ? `?t=${encodeURIComponent(entryToken)}` : "";
-      const response = await fetch(`${API}/${encodeURIComponent(code)}${query}`, { credentials: "include" });
-      if (entryToken) {
-        // The server has turned it into a pass; a copied address must not carry it.
-        window.history.replaceState(null, "", window.location.pathname);
-      }
+      const response = await fetch(`${API}/${encodeURIComponent(code)}`, { credentials: "include" });
       if (response.status === 404) {
         setError("not_found");
         return null;
@@ -72,7 +65,7 @@ export const QuizStudent = () => {
       setError("network");
       return null;
     }
-  }, [code, entryToken]);
+  }, [code]);
 
   // 1. Who am I, what is the quiz; 2. join if signed in.
   useEffect(() => {
@@ -228,12 +221,12 @@ export const QuizStudent = () => {
     </>
   );
 
-  if (!info.joined && info.in_room && (!info.entry_ok || !info.join_open)) {
+  if (!info.joined && info.in_room && !info.join_open) {
     return (
       <Page>
         <Card>
           {header}
-          <Status>{t(info.join_open ? "quiz.errors.ENTRY_REQUIRED" : "quiz.errors.JOIN_CLOSED")}</Status>
+          <Status>{t("quiz.errors.JOIN_CLOSED")}</Status>
         </Card>
       </Page>
     );

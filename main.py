@@ -3323,19 +3323,16 @@ async def admin_delete_quiz(
 
 
 class OpenRunRequest(BaseModel):
-    # "In the room only": question on the projector only, a changing QR code,
-    # joining until the first question ends.
+    # "In the room only": question on the projector only, joining until the
+    # first question ends.
     in_room: bool = False
     # Leaderboard after each question and at the end, places on the phones
     leaderboard: bool = True
 
 
 def _run_link(request: Request, run) -> str:
-    """The QR link; in the room only it carries the current, short-lived entry token."""
-    link = f"{_public_base_url(request)}/q/{run.code}"
-    if run.in_room and run.join_open():
-        link += f"?t={run.current_entry_token(QUIZ_RUNS.clock())}"
-    return link
+    """The link in the QR code on the projector."""
+    return f"{_public_base_url(request)}/q/{run.code}"
 
 
 @app.post("/admin/courses/{course_id}/quizzes/{quiz_id}/runs", status_code=201)
@@ -3490,51 +3487,19 @@ def _student_run(code: str):
     return run
 
 
-QUIZ_PASS_COOKIE = "quiz_pass"
-QUIZ_PASS_MAX_AGE = 600
-
-
-def _has_quiz_pass(request: Request, run_id: str) -> bool:
-    """
-    The student opened the QR code currently on the projector. The pass outlives
-    the 15-30 s token, so the GitHub sign-in round trip does not lose it.
-    """
-    cookie = request.cookies.get(QUIZ_PASS_COOKIE)
-    if not cookie:
-        return False
-    try:
-        return signer.unsign(cookie, max_age=QUIZ_PASS_MAX_AGE).decode("ascii") == run_id
-    except (BadSignature, UnicodeDecodeError):
-        return False
-
-
 @app.get("/quiz/{code}")
 @limiter.limit("1000/minute")
-async def quiz_info(request: Request, code: str, t: str = ""):
+async def quiz_info(request: Request, code: str):
     run = _student_run(code)
     await QUIZ_RUNS.reveal_if_due(run)
     login = student_login(request)
     now = QUIZ_RUNS.clock()
-    granted = run.in_room and run.check_entry_token(t, now)
-    entry_ok = not run.in_room or granted or _has_quiz_pass(request, run.run_id)
-    response = JSONResponse({
+    return {
         **run.student_snapshot(login, now),
         "logged_in": login is not None,
         "login": login,
-        "entry_ok": entry_ok,
         "join_open": run.join_open(),
-    })
-    if granted:
-        response.set_cookie(
-            key=QUIZ_PASS_COOKIE,
-            value=signer.sign(run.run_id.encode("ascii")).decode("ascii"),
-            httponly=True,
-            samesite="lax",
-            max_age=QUIZ_PASS_MAX_AGE,
-            path="/",
-            secure=_cookie_secure(),
-        )
-    return response
+    }
 
 
 class QuizJoinRequest(BaseModel):
@@ -3551,7 +3516,7 @@ async def quiz_join(request: Request, code: str, body: QuizJoinRequest | None = 
         raise HTTPException(status_code=401, detail="SESSION_REQUIRED")
     try:
         participant = await QUIZ_RUNS.join(
-            run, login, entry_ok=_has_quiz_pass(request, run.run_id), hidden=bool(body and body.hidden)
+            run, login, hidden=bool(body and body.hidden)
         )
     except QuizRunError as e:
         return _quiz_error(e)

@@ -209,10 +209,8 @@ Live multiple-choice quiz at the end of a lecture, scores written to the course 
   Rate limits for join/answer are keyed by that login (`student_rate_key`) - a lecture hall is one NAT.
 - **In the room only** (`in_room`, chosen per run at opening; incompatible with
   `variants-per-student`): the student snapshot has no question text (options still shuffled per
-  student), the projector shows options only at reveal; joining needs a `quiz_pass` cookie, issued
-  by `GET /quiz/{code}?t=` for the entry token currently in the QR (HMAC of a per-run secret and a
-  15 s slot, current or previous slot accepted), and closes after question 1. Already joined
-  students are never re-checked.
+  student), the projector shows options only at reveal; joining closes after question 1 (the QR
+  link is the plain `/q/{code}`). Already joined students reconnect at any time.
 - **Question kinds** (`docs/QUIZ_QUESTION_TYPES_PLAN.md`): single/multiple choice, number, text -
   decided by the answer list, not by words (`grading/quiz.py:_build_variant`); all variants of a
   question share a kind. `check_answer` validates the request field for the kind, `Variant.credit`

@@ -1049,31 +1049,16 @@ class TestInRoom:
     async def run(self, manager):
         return await manager.open("os", {}, "k5", make_quiz(), in_room=True)
 
-    async def test_entry_token_lives_15_to_30_seconds(self, run, clock):
-        clock.now = 1_000_005.0          # 5 s into a 15 s slot
-        token = run.current_entry_token(clock.now)
-        assert run.check_entry_token(token, clock.now)
-        assert run.check_entry_token(token.upper(), clock.now)
-        clock.now += 15                  # next slot - still valid
-        assert run.check_entry_token(token, clock.now)
-        clock.now += 15                  # two slots later - expired
-        assert not run.check_entry_token(token, clock.now)
-        assert not run.check_entry_token("", clock.now)
-        assert not run.check_entry_token("aaaaaaaa", clock.now)
-
-    async def test_join_needs_entry_and_closes_after_first_question(self, manager, run):
-        with pytest.raises(QuizRunError) as e:
-            await manager.join(run, "alice", entry_ok=False)
-        assert (e.value.code, e.value.status) == ("ENTRY_REQUIRED", 403)
-        await manager.join(run, "alice", entry_ok=True)
+    async def test_join_closes_after_first_question(self, manager, run):
+        await manager.join(run, "alice")
         await manager.start(run)
-        await manager.join(run, "Bob", entry_ok=True)          # still question 1 - allowed
+        await manager.join(run, "Bob")                          # still question 1 - allowed
         await manager.reveal_if_due(run, 0, force=True)
         with pytest.raises(QuizRunError) as e:
-            await manager.join(run, "carol", entry_ok=True)
+            await manager.join(run, "carol")
         assert e.value.code == "JOIN_CLOSED"
-        # Already joined students reconnect without a token
-        assert (await manager.join(run, "alice", entry_ok=False)).entry.login == "alice"
+        # Already joined students reconnect at any time
+        assert (await manager.join(run, "alice")).entry.login == "alice"
 
     async def test_question_only_on_projector_answers_shuffled_on_phone(self, manager, run):
         await manager.join(run, "alice")
@@ -1091,10 +1076,10 @@ class TestInRoom:
 
     async def test_off_by_default(self, manager):
         run = await manager.open("os", {}, "k5", make_quiz())
-        await manager.join(run, "alice", entry_ok=False)
+        await manager.join(run, "alice")
         await manager.start(run)
         await manager.reveal_if_due(run, 0, force=True)
-        await manager.join(run, "Bob", entry_ok=False)           # late join is fine
+        await manager.join(run, "Bob")                           # late join is fine
         assert "text" in run.student_snapshot("alice", 0)
 
     async def test_incompatible_with_variants_per_student(self, manager):
@@ -1103,11 +1088,9 @@ class TestInRoom:
         assert (e.value.code, e.value.status) == ("IN_ROOM_WITH_VARIANTS", 400)
 
     async def test_survives_restart(self, manager, run, recorder, clock, tmp_path):
-        token = run.current_entry_token(clock.now)
         new = QuizRunManager(recorder.read, recorder.write, log_dir=str(tmp_path / "logs"), clock=clock)
         (recovered,) = await new.recover(lambda c: {})
         assert recovered.in_room is True
-        assert recovered.check_entry_token(token, clock.now)
 
 
 class TestInRoomHttp:
@@ -1119,36 +1102,14 @@ class TestInRoomHttp:
         assert response.status_code == 201
         return response.json()
 
-    def test_link_carries_current_token(self, opened):
+    def test_plain_link_and_join_without_qr(self, client, opened):
         run = main_module.QUIZ_RUNS.get(opened["run_id"])
-        assert opened["in_room"] is True
-        assert opened["link"] == f"http://public/q/{run.code}?t={run.current_entry_token(main_module.QUIZ_RUNS.clock())}"
-
-    def test_pass_from_qr_survives_sign_in(self, client, opened):
-        run = main_module.QUIZ_RUNS.get(opened["run_id"])
+        assert opened["in_room"] is True and opened["link"] == f"http://public/q/{run.code}"
         client.cookies.clear()
-        # Opened without the token (link from a chat): no entry
         info = client.get(f"/quiz/{run.code}").json()
-        assert info["entry_ok"] is False and info["in_room"] is True
-        # Scanned from the projector: a pass cookie, then sign-in, then join
-        token = run.current_entry_token(main_module.QUIZ_RUNS.clock())
-        assert client.get(f"/quiz/{run.code}", params={"t": token}).json()["entry_ok"] is True
+        assert info["in_room"] is True and info["join_open"] is True and "entry_ok" not in info
         as_student(client, "alice")
         assert client.post(f"/quiz/{run.code}/join").status_code == 200
-
-    def test_join_without_pass_is_refused(self, client, opened):
-        run = main_module.QUIZ_RUNS.get(opened["run_id"])
-        client.cookies.clear()
-        as_student(client, "alice")
-        response = client.post(f"/quiz/{run.code}/join")
-        assert response.status_code == 403 and response.json()["detail"] == "ENTRY_REQUIRED"
-
-    def test_pass_of_another_run_does_not_count(self, client, opened):
-        run = main_module.QUIZ_RUNS.get(opened["run_id"])
-        client.cookies.clear()
-        client.cookies.set("quiz_pass", main_module.signer.sign(b"other-run").decode())
-        as_student(client, "alice")
-        assert client.post(f"/quiz/{run.code}/join").status_code == 403
 
     def test_variants_quiz_refused(self, client):
         as_teacher(client)

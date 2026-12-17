@@ -119,21 +119,6 @@ export const QuizProjector = () => {
     return () => clearInterval(timer);
   }, []);
 
-  // In the room only the QR code carries a code that changes every 15 s:
-  // refresh it while joining is open.
-  const joinOpen = snap && (snap.state === "lobby" || (snap.state === "question" && snap.question === 0));
-  const rotating = !!(snap && snap.in_room && joinOpen);
-  useEffect(() => {
-    if (!rotating) return undefined;
-    const timer = setInterval(() => {
-      fetch(base, { credentials: "include" })
-        .then((response) => (response.ok ? response.json() : null))
-        .then((data) => data && setLink(data.link))
-        .catch(() => {});
-    }, 5000);
-    return () => clearInterval(timer);
-  }, [rotating, base]);
-
   const act = async (action) => {
     const response = await fetch(`${base}/${action}`, { method: "POST", credentials: "include" });
     const data = await response.json().catch(() => null);

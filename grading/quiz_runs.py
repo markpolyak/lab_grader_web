@@ -13,9 +13,6 @@ number; a reconnecting client simply gets the current one.
 from __future__ import annotations
 
 import asyncio
-import base64
-import hashlib
-import hmac
 import json
 import logging
 import os
@@ -69,7 +66,6 @@ LEADERBOARD_FINAL = 10
 LOBBY_NAMES = 30
 # "In the room only": the QR code on the projector changes every slot; a code
 # is accepted during its slot and the next one, so a link lives 15-30 s.
-ENTRY_SLOT_SECONDS = 15
 
 LOBBY, QUESTION, REVEAL, FINISHED, CANCELLED = "lobby", "question", "reveal", "finished", "cancelled"
 ENDED = (FINISHED, CANCELLED)
@@ -392,10 +388,8 @@ class QuizRun:
     next_at: float | None = None
     advance_task: asyncio.Task | None = None
     # "In the room only" (chosen when the run is opened): the question text is
-    # shown on the projector only, joining needs the QR code currently on the
-    # projector and closes when the first question ends.
+    # shown on the projector only, joining closes when the first question ends.
     in_room: bool = False
-    join_secret: bytes = field(default_factory=lambda: secrets.token_bytes(16))
     # Leaderboard on the projector and places on the phones (chosen at opening)
     leaderboard: bool = True
     _ranking_cache: tuple | None = field(default=None, repr=False)
@@ -452,21 +446,6 @@ class QuizRun:
         if best is None:
             return None
         return {"name": best.display_name, "seconds": round(best.answer_seconds[i], 1)}
-
-    # -- in the room only --------------------------------------------------
-
-    def entry_token(self, slot: int) -> str:
-        digest = hmac.new(self.join_secret, str(slot).encode(), hashlib.sha256).digest()
-        return base64.b32encode(digest).decode("ascii")[:8].lower()
-
-    def current_entry_token(self, now: float) -> str:
-        return self.entry_token(int(now // ENTRY_SLOT_SECONDS))
-
-    def check_entry_token(self, token: str | None, now: float) -> bool:
-        if not token:
-            return False
-        slot = int(now // ENTRY_SLOT_SECONDS)
-        return any(hmac.compare_digest(token.lower(), self.entry_token(s)) for s in (slot, slot - 1))
 
     def join_open(self) -> bool:
         """New participants: always, or - in the room only - until the first question ends."""
@@ -737,8 +716,6 @@ def replay_events(events: list[dict], log: RunLog) -> QuizRun:
         in_room=bool(opened.get("in_room")),
         leaderboard=bool(opened.get("leaderboard", True)),
     )
-    if opened.get("join_secret"):
-        run.join_secret = bytes.fromhex(opened["join_secret"])
     report = None
     for e in events[1:]:
         kind = e.get("event")
@@ -899,7 +876,7 @@ class QuizRunManager:
                 "open", run_id=run_id, code=run.code, course_id=course_id, course_name=run.course_name,
                 created_at=run.created_at, quiz_text=build_quiz_file(quiz.settings, quiz.body),
                 variant_choice=run.variant_choice,
-                in_room=in_room, join_secret=run.join_secret.hex(), leaderboard=leaderboard,
+                in_room=in_room, leaderboard=leaderboard,
                 quiz_id=quiz_id, settings=quiz.settings.to_front_matter(),
                 variants="per-student" if quiz.settings.variants_per_student
                 else [q.variants[v].label for q, v in zip(quiz.questions, run.variant_choice)],
@@ -1097,12 +1074,8 @@ class QuizRunManager:
 
     # -- students ----------------------------------------------------------
 
-    async def join(self, run: QuizRun, login: str, entry_ok: bool = True, hidden: bool = False) -> Participant:
-        """
-        Args:
-            entry_ok: the student came through the QR code currently on the
-                projector (checked by the caller); needed only in the room only.
-        """
+    async def join(self, run: QuizRun, login: str, hidden: bool = False) -> Participant:
+        """A new participant; in the room only - until the first question ends."""
         if run.state in ENDED:
             raise QuizRunError("QUIZ_FINISHED", 410, "Квиз уже завершён")
         existing = run.participants.get(login.casefold())
@@ -1110,7 +1083,7 @@ class QuizRunManager:
             if existing.hidden != hidden:
                 await self.set_hidden(run, login, hidden)
             return existing
-        self._check_join_allowed(run, entry_ok)
+        self._check_join_allowed(run)
         entry = run.roster.find(login)
         if entry is None and self.clock() - run.roster.read_at > ROSTER_REREAD_SECONDS:
             # Maybe registered a minute ago - read the sheets again (in a thread).
@@ -1128,7 +1101,7 @@ class QuizRunManager:
             key = login.casefold()
             participant = run.participants.get(key)
             if participant is None:
-                self._check_join_allowed(run, entry_ok)
+                self._check_join_allowed(run)
                 participant = Participant(entry=entry, joined_at=self.clock(), hidden=hidden)
                 run.participants[key] = participant
                 run.log.write("join", login=entry.login, group=entry.group, row=entry.row, name=entry.name,
@@ -1148,13 +1121,9 @@ class QuizRunManager:
                 run.bump()
 
     @staticmethod
-    def _check_join_allowed(run: QuizRun, entry_ok: bool) -> None:
-        if not run.in_room:
-            return
-        if not run.join_open():
+    def _check_join_allowed(run: QuizRun) -> None:
+        if run.in_room and not run.join_open():
             raise QuizRunError("JOIN_CLOSED", 403, "Подключение закрыто: квиз уже идёт")
-        if not entry_ok:
-            raise QuizRunError("ENTRY_REQUIRED", 403, "Отсканируйте QR-код с экрана в аудитории ещё раз")
 
     async def answer(self, run: QuizRun, login: str, question: int, option=None, *,
                      options: list | None = None, value: str | None = None) -> bool:
