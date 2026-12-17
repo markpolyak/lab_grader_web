@@ -2988,6 +2988,7 @@ from grading.quiz import (  # noqa: E402
     parse_quiz,
     quiz_id_from_filename,
 )
+from grading.quiz_results import find_run_log, list_runs, load_run, results_csv  # noqa: E402
 from grading.quiz_runs import (  # noqa: E402
     QuizRunError,
     QuizRunManager,
@@ -3381,6 +3382,42 @@ async def admin_quiz_run(request: Request, run_id: str, admin: AdminIdentity = D
     return {**run.projector_snapshot(QUIZ_RUNS.clock()), "link": _run_link(request, run)}
 
 
+@app.get("/admin/courses/{course_id}/quizzes/{quiz_id}/runs")
+@limiter.limit("60/minute")
+async def admin_quiz_runs(
+    request: Request, course_id: str, quiz_id: str, admin: AdminIdentity = Depends(require_course_access)
+):
+    """Past runs of the quiz, from their logs - for downloading the results."""
+    return {"runs": await asyncio.to_thread(list_runs, QUIZ_RUNS.log_dir, course_id, quiz_id)}
+
+
+def _run_for_results(run_id: str, admin: AdminIdentity):
+    """The run in memory or, for a past one, rebuilt from its log; another course's - 404."""
+    run = QUIZ_RUNS.get(run_id)
+    if run is None:
+        found = find_run_log(QUIZ_RUNS.log_dir, run_id)
+        if found is not None and can_access_course(admin, found[0]):
+            run = load_run(found[1])
+    if run is None or not can_access_course(admin, run.course_id):
+        raise HTTPException(status_code=404, detail="Запуск квиза не найден")
+    return run
+
+
+@app.get("/admin/quiz-runs/{run_id}/results.csv")
+@limiter.limit("30/minute")
+async def admin_quiz_run_results(request: Request, run_id: str, admin: AdminIdentity = Depends(require_admin)):
+    """Teacher-only results: points, answer times, leaving the page (never on the projector)."""
+    run = await asyncio.to_thread(_run_for_results, run_id, admin)
+    async with QUIZ_RUNS.lock:
+        text = results_csv(run)
+    stamp = datetime.fromtimestamp(run.created_at).strftime("%Y-%m-%d_%H-%M")
+    filename = f"{run.quiz_id or 'quiz'}_{stamp}.csv"
+    return Response(
+        content=text.encode("utf-8"), media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(filename)}"},
+    )
+
+
 @app.get("/admin/quiz-runs/{run_id}/events")
 async def admin_quiz_run_events(request: Request, run_id: str, admin: AdminIdentity = Depends(require_admin)):
     run = await asyncio.to_thread(_require_run, run_id, admin)
@@ -3539,6 +3576,25 @@ async def quiz_visibility(request: Request, code: str, body: QuizJoinRequest):
     except QuizRunError as e:
         return _quiz_error(e)
     return {"hidden": body.hidden}
+
+
+class QuizFocus(BaseModel):
+    away: bool
+
+
+@app.post("/quiz/{code}/focus")
+@limiter.limit("120/minute", key_func=student_rate_key)
+async def quiz_focus(request: Request, code: str, body: QuizFocus):
+    """The quiz page went to the background or came back (teacher-only results)."""
+    run = _student_run(code)
+    login = student_login(request)
+    if login is None:
+        raise HTTPException(status_code=401, detail="SESSION_REQUIRED")
+    try:
+        await QUIZ_RUNS.focus(run, login, body.away)
+    except QuizRunError as e:
+        return _quiz_error(e)
+    return {"ok": True}
 
 
 class QuizAnswer(BaseModel):

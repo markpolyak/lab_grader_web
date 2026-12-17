@@ -1627,3 +1627,124 @@ class TestPools:
             sets.add(tuple(picked))
         assert len(sets) > 10
         assert run.projector_snapshot(clock.now)["total"] == 4
+
+
+# ---------------------------------------------------------------------------
+# Leaving the page during a question; teacher-only results
+
+
+@pytest.mark.anyio
+class TestAway:
+    @pytest.fixture
+    async def run(self, manager):
+        run = await manager.open("os", {}, "lecture-5", make_quiz())
+        for login in ("alice", "Bob"):
+            await manager.join(run, login)
+        return run
+
+    async def test_counts_only_during_an_unanswered_question(self, manager, run, clock):
+        await manager.focus(run, "alice", True)        # lobby - not counted
+        await manager.focus(run, "alice", False)
+        await manager.start(run)
+        clock.now += 2
+        await manager.focus(run, "alice", True)
+        clock.now += 5
+        await manager.focus(run, "alice", False)
+        await manager.focus(run, "alice", True)        # second time, closed by the answer
+        clock.now += 1
+        await manager.answer(run, "alice", 0, run.variant(0).correct)
+        await manager.focus(run, "alice", True)        # after the answer - not counted
+        clock.now += 3
+        await manager.focus(run, "alice", False)
+        alice = run.participants["alice"]
+        assert alice.away_count == {0: 2} and alice.away_seconds == {0: 6.0}
+        assert "away" not in json.dumps(run.student_snapshot("alice", clock.now))
+        assert "away" not in json.dumps(run.projector_snapshot(clock.now))
+
+    async def test_absence_closed_by_the_deadline(self, manager, run, clock):
+        await manager.start(run)
+        clock.now += 15
+        await manager.focus(run, "Bob", True)
+        clock.now += 100                               # never came back
+        await manager.reveal_if_due(run, 0)
+        bob = run.participants["bob"]
+        assert bob.away_count == {0: 1} and bob.away_seconds == {0: 6.0}  # 20 s + 1 s grace - 15 s
+        await manager.focus(run, "Bob", False)        # late return - nothing more
+        assert bob.away_count == {0: 1}
+
+    async def test_not_joined(self, manager, run):
+        with pytest.raises(QuizRunError) as e:
+            await manager.focus(run, "carol", True)
+        assert e.value.code == "NOT_JOINED"
+
+    async def test_recovered_and_in_results(self, manager, run, clock, recorder, tmp_path):
+        from grading.quiz_results import find_run_log, list_runs, load_run, results_csv
+        await manager.start(run)
+        clock.now += 3
+        await manager.focus(run, "Bob", True)
+        clock.now += 4
+        await manager.focus(run, "Bob", False)
+        await manager.answer(run, "Bob", 0, run.variant(0).correct)
+        await manager.finish(run)
+        await settle()
+
+        log_dir = str(tmp_path / "logs")
+        course_id, path = find_run_log(log_dir, run.run_id)
+        assert course_id == "os"
+        past = load_run(path)
+        bob = past.participants["bob"]
+        assert bob.away_count == {0: 1} and bob.away_seconds == {0: 4.0}
+        assert bob.answer_seconds[0] == 7.0 and past.state == "finished"
+
+        lines = results_csv(past).lstrip("﻿").splitlines()
+        assert lines[0].startswith("Группа;ФИО;GitHub;Баллы;Верно;Отвечено;Среднее время ответа, с;"
+                                   "Уходов со страницы;Вне страницы, с;В1;В2")
+        bob_row = next(line for line in lines if ";Bob;" in line).split(";")
+        assert bob_row[3:9] == ["1", "1 из 1", "1", "7,0", "1", "4,0"]
+        assert bob_row[9] == "1 · 7,0 с · уход 1× 4,0 с" and bob_row[10] == ""
+        alice_row = next(line for line in lines if ";alice;" in line).split(";")
+        assert alice_row[3:9] == ["0", "0 из 1", "0", "", "0", "0,0"] and alice_row[9] == "—"
+
+        runs = list_runs(log_dir, "os", "lecture-5")
+        assert [(r["run_id"], r["state"], r["participants"]) for r in runs] == [(run.run_id, "finished", 2)]
+        assert list_runs(log_dir, "os", "other") == []
+        assert find_run_log(log_dir, "../../etc/passwd") is None
+
+
+class TestResultsHttp:
+    def test_focus_and_results(self, client, run_info):
+        code, run_id = run_info["code"], run_info["run_id"]
+        teacher_cookie = client.cookies.get("admin_session")
+        client.cookies.clear()
+        assert client.post(f"/quiz/{code}/focus", json={"away": True}).status_code == 401
+        as_student(client, "alice")
+        assert client.post(f"/quiz/{code}/focus", json={"away": True}).status_code == 409
+        client.post(f"/quiz/{code}/join")
+        assert client.post(f"/quiz/{code}/focus", json={"away": True}).json() == {"ok": True}
+        # A student cannot download the results
+        assert client.get(f"/admin/quiz-runs/{run_id}/results.csv").status_code == 401
+
+        client.cookies.set("admin_session", teacher_cookie)
+        client.post(f"/admin/quiz-runs/{run_id}/finish")
+        response = client.get(f"/admin/quiz-runs/{run_id}/results.csv")
+        assert response.status_code == 200
+        assert response.headers["content-type"].startswith("text/csv")
+        assert "attachment" in response.headers["content-disposition"]
+        assert ";alice;" in response.content.decode("utf-8")
+
+        runs = client.get("/admin/courses/os/quizzes/lecture-5/runs").json()["runs"]
+        assert [r["run_id"] for r in runs] == [run_id]
+
+        # Gone from memory - rebuilt from the log
+        main_module.QUIZ_RUNS.runs.clear()
+        again = client.get(f"/admin/quiz-runs/{run_id}/results.csv")
+        assert again.status_code == 200 and again.content == response.content
+
+    def test_foreign_course_is_404(self, client, run_info):
+        run_id = run_info["run_id"]
+        as_teacher(client, AdminIdentity(login="bob-t", role="teacher", via="github"))
+        assert client.get(f"/admin/quiz-runs/{run_id}/results.csv").status_code == 404
+        main_module.QUIZ_RUNS.runs.clear()
+        assert client.get(f"/admin/quiz-runs/{run_id}/results.csv").status_code == 404
+        assert client.get("/admin/courses/os/quizzes/lecture-5/runs").status_code == 404
+        assert client.get("/admin/quiz-runs/zzz/results.csv").status_code == 404

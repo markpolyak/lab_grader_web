@@ -438,7 +438,16 @@
     },
     "accepted": "答案",
     "exact": "精确",
-    "pick": "从 {{pool}} 道题中抽取 {{pick}} 道不同的题，每题计分"
+    "pick": "从 {{pool}} 道题中抽取 {{pick}} 道不同的题，每题计分",
+    "results": "结果 (CSV)",
+    "runs": "运行记录",
+    "noRuns": "尚无运行记录",
+    "runState": {
+      "finished": "已结束",
+      "cancelled": "已取消",
+      "unfinished": "未结束"
+    },
+    "runParticipants": "参与者：{{count}}"
   },
   "scoreImport": {
     "title": "从文件导入分数",

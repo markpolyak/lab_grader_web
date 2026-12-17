@@ -435,7 +435,16 @@
     },
     "accepted": "Ответ",
     "exact": "точно",
-    "pick": "пул: {{pick}} разн. из {{pool}}, баллы за каждый"
+    "pick": "пул: {{pick}} разн. из {{pool}}, баллы за каждый",
+    "results": "Итоги (CSV)",
+    "runs": "Запуски",
+    "noRuns": "Запусков ещё не было",
+    "runState": {
+      "finished": "завершён",
+      "cancelled": "отменён",
+      "unfinished": "не завершён"
+    },
+    "runParticipants": "участников: {{count}}"
   },
   "scoreImport": {
     "title": "Баллы из файла",

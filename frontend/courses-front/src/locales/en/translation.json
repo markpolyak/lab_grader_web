@@ -435,7 +435,16 @@
     },
     "accepted": "Answer",
     "exact": "exact",
-    "pick": "{{pick}} different questions of a pool of {{pool}}, points for each"
+    "pick": "{{pick}} different questions of a pool of {{pool}}, points for each",
+    "results": "Results (CSV)",
+    "runs": "Runs",
+    "noRuns": "No runs yet",
+    "runState": {
+      "finished": "finished",
+      "cancelled": "cancelled",
+      "unfinished": "not finished"
+    },
+    "runParticipants": "participants: {{count}}"
   },
   "scoreImport": {
     "title": "Scores from a file",

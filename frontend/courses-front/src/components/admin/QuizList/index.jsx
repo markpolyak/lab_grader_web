@@ -84,6 +84,7 @@ export const QuizList = () => {
   const [uploadErrors, setUploadErrors] = useState([]);
   const [busy, setBusy] = useState(false);
   const [preview, setPreview] = useState(null);
+  const [runs, setRuns] = useState(null); // past runs of the previewed quiz
   const [toDelete, setToDelete] = useState(null);
   const [toRun, setToRun] = useState(null); // quiz summary
   const [editing, setEditing] = useState(null); // quiz summary
@@ -166,10 +167,15 @@ export const QuizList = () => {
     }
   };
 
-  const openPreview = (quizId) =>
+  const openPreview = (quizId) => {
+    setRuns(null);
     api(`${base}/${encodeURIComponent(quizId)}`)
       .then(setPreview)
       .catch((err) => setSnackbar({ severity: "error", message: err.message }));
+    api(`${base}/${encodeURIComponent(quizId)}/runs`)
+      .then((data) => setRuns(data.runs))
+      .catch(() => setRuns([]));
+  };
 
   const remove = () =>
     api(`${base}/${encodeURIComponent(toDelete)}`, { method: "DELETE" })
@@ -370,6 +376,23 @@ export const QuizList = () => {
       <Dialog open={!!preview} onClose={() => setPreview(null)} maxWidth="md" fullWidth>
         <DialogTitle>{preview && preview.title}</DialogTitle>
         <DialogContent dividers>
+          {preview && runs && (
+            <div style={{ marginBottom: 24 }}>
+              <h3 style={{ margin: "0 0 4px" }}>{t("quizAdmin.runs")}</h3>
+              {runs.length === 0 && <div style={{ color: "#777" }}>{t("quizAdmin.noRuns")}</div>}
+              {runs.map((run) => (
+                <div key={run.run_id} style={{ display: "flex", gap: 12, alignItems: "center", flexWrap: "wrap" }}>
+                  <span>{new Date(run.created_at * 1000).toLocaleString()}</span>
+                  <span style={{ color: "#777" }}>
+                    {t(`quizAdmin.runState.${run.state}`)} · {t("quizAdmin.runParticipants", { count: run.participants })}
+                  </span>
+                  <a href={`/api/v1/admin/quiz-runs/${encodeURIComponent(run.run_id)}/results.csv`} download>
+                    {t("quizAdmin.results")}
+                  </a>
+                </div>
+              ))}
+            </div>
+          )}
           {preview &&
             preview.items.map((question, qi) => (
               <div key={qi} style={{ marginBottom: 24 }}>

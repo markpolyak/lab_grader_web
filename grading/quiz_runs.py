@@ -298,6 +298,13 @@ class Participant:
     answer_seconds: dict[int, float] = field(default_factory=dict)
     # The student asked not to be named on the projector (their place stays)
     hidden: bool = False
+    # Left the quiz page while a question was open and not yet answered:
+    # question index -> how many times / seconds away (teacher-only, results.csv)
+    away_count: dict[int, int] = field(default_factory=dict)
+    away_seconds: dict[int, float] = field(default_factory=dict)
+    # An absence still going on: (question, since); closed by focus(away=False),
+    # the answer or the end of the question
+    away_open: tuple[int, float] | None = None
 
     @property
     def correct(self) -> set[int]:
@@ -649,6 +656,83 @@ class QuizRun:
 # ---------------------------------------------------------------------------
 
 
+def replay_events(events: list[dict], log: RunLog) -> QuizRun:
+    """
+    Rebuild a run from its log events (the first one is `open`): after a
+    restart (`QuizRunManager.recover`) and for the results of a past run.
+    Writes nothing; timers are not started.
+    """
+    opened = events[0]
+    quiz = parse_quiz(opened["quiz_text"])
+    run = QuizRun(
+        run_id=opened["run_id"],
+        code=opened["code"],
+        course_id=opened["course_id"],
+        course_name=opened.get("course_name", opened["course_id"]),
+        quiz_id=opened.get("quiz_id", ""),
+        quiz=quiz,
+        variant_choice=list(opened["variant_choice"]),
+        # Only the participants are known; anyone else re-reads the
+        # sheets on joining (read_at=0 makes the 60 s rule pass).
+        roster=Roster(entries={}, sheets_without_column=list(opened.get("sheets_without_column", [])),
+                      read_at=0.0),
+        log=log,
+        created_at=opened.get("created_at", opened["ts"]),
+        in_room=bool(opened.get("in_room")),
+        leaderboard=bool(opened.get("leaderboard", True)),
+    )
+    if opened.get("join_secret"):
+        run.join_secret = bytes.fromhex(opened["join_secret"])
+    report = None
+    for e in events[1:]:
+        kind = e.get("event")
+        if kind == "join":
+            entry = RosterEntry(login=e["login"], group=e["group"], row=e.get("row", 0), name=e.get("name", ""))
+            run.roster.entries[entry.login.casefold()] = entry
+            run.participants.setdefault(
+                entry.login.casefold(),
+                Participant(entry=entry, joined_at=e["ts"], hidden=bool(e.get("hidden"))),
+            )
+        elif kind == "visibility":
+            participant = run.participants.get(e["login"].casefold())
+            if participant is not None:
+                participant.hidden = bool(e.get("hidden"))
+        elif kind == "question":
+            run.state, run.question_index = QUESTION, e["question"]
+            run.asked = e["question"] + 1
+            run.deadline = e["deadline"]
+        elif kind == "reveal":
+            run.state = REVEAL
+            run.next_at = e.get("next_at")
+        elif kind == "hold":
+            run.next_at = None
+        elif kind == "answer" and e.get("accepted"):
+            participant = run.participants.get(e["login"].casefold())
+            if participant is not None:
+                q = e["question"]
+                participant.answers[q] = next(
+                    e[k] for k in ("option", "options", "value") if e.get(k) is not None
+                )
+                started = run.deadline - run.seconds_for(q)
+                participant.answer_seconds[q] = max(0.0, e["received"] - started)
+                # Logs before the question kinds have only `correct`
+                participant.credit[q] = float(e["credit"]) if "credit" in e else (1.0 if e.get("correct") else 0.0)
+        elif kind == "away":
+            participant = run.participants.get(e["login"].casefold())
+            if participant is not None:
+                q = e["question"]
+                participant.away_count[q] = participant.away_count.get(q, 0) + 1
+                participant.away_seconds[q] = participant.away_seconds.get(q, 0.0) + float(e.get("seconds", 0))
+        elif kind == "finish":
+            run.state, run.ended_at = FINISHED, e["ts"]
+        elif kind == "cancel":
+            run.state, run.ended_at = CANCELLED, e["ts"]
+        elif kind == "write":
+            report = _merge_reports(report, e.get("report") or {})
+    run.write_report = report
+    return run
+
+
 class QuizRunManager:
     """
     Registry and state machine of quiz runs.
@@ -817,6 +901,7 @@ class QuizRunManager:
             if run.state in ENDED:
                 raise QuizRunError("BAD_STATE", 409, "Квиз уже завершён")
             self._cancel_timer(run)
+            self._close_all_away(run)
             run.state = CANCELLED
             run.ended_at = self.clock()
             run.log.write("cancel")
@@ -889,6 +974,7 @@ class QuizRunManager:
         if run.state != QUESTION or run.deadline is None:
             return
         if force or self.clock() > run.deadline + ANSWER_GRACE_SECONDS:
+            self._close_all_away(run)
             run.state = REVEAL
             reveal_seconds = run.quiz.settings.reveal_seconds
             run.next_at = self.clock() + reveal_seconds if reveal_seconds > 0 else None
@@ -898,6 +984,7 @@ class QuizRunManager:
 
     def _finish_locked(self, run: QuizRun) -> None:
         self._cancel_timer(run)
+        self._close_all_away(run)
         run.state = FINISHED
         run.ended_at = self.clock()
         run.log.write(
@@ -1034,6 +1121,7 @@ class QuizRunManager:
                 raise QuizRunError(e.code, 400, ANSWER_ERRORS[e.code]) from None
             if question in participant.answers:
                 raise QuizRunError("ALREADY_ANSWERED", 409, "Ответ на этот вопрос уже принят")
+            self._close_away(run, participant, received)
             participant.answers[question] = stored
             started = run.deadline - run.seconds_for(question)
             participant.answer_seconds[question] = max(0.0, received - started)
@@ -1043,6 +1131,43 @@ class QuizRunManager:
                              accepted=True, correct=share >= 1, credit=share)
             run.bump()
             return share >= 1
+
+    async def focus(self, run: QuizRun, login: str, away: bool) -> None:
+        """
+        The quiz page went to the background (`away`) or came back. Only an
+        absence during an open, not yet answered question counts; it is closed
+        by the return, the answer or the end of the question.
+        """
+        now = self.clock()
+        async with self.lock:
+            participant = run.participants.get(login.casefold())
+            if participant is None:
+                raise QuizRunError("NOT_JOINED", 409, "Сначала подключитесь к квизу")
+            if not away:
+                self._close_away(run, participant, now)
+                return
+            i = run.question_index
+            if (run.state == QUESTION and participant.away_open is None and i not in participant.answers
+                    and run.deadline is not None and now <= run.deadline + ANSWER_GRACE_SECONDS):
+                participant.away_open = (i, now)
+
+    def _close_away(self, run: QuizRun, participant: Participant, now: float) -> None:
+        if participant.away_open is None:
+            return
+        i, since = participant.away_open
+        participant.away_open = None
+        end = now
+        if run.question_index == i and run.deadline is not None:
+            end = min(now, run.deadline + ANSWER_GRACE_SECONDS)
+        seconds = round(max(0.0, end - since), 1)
+        participant.away_count[i] = participant.away_count.get(i, 0) + 1
+        participant.away_seconds[i] = participant.away_seconds.get(i, 0.0) + seconds
+        run.log.write("away", login=participant.entry.login, question=i, seconds=seconds)
+
+    def _close_all_away(self, run: QuizRun) -> None:
+        now = self.clock()
+        for participant in run.participants.values():
+            self._close_away(run, participant, now)
 
     def _log_answer(self, run, participant, question, given, received, accepted, correct=None, credit=None):
         fields = {k: v for k, v in given.items() if v is not None}
@@ -1113,7 +1238,7 @@ class QuizRunManager:
             return None  # long over and nothing left to do
 
         try:
-            quiz = parse_quiz(opened["quiz_text"])
+            parse_quiz(opened["quiz_text"])
         except QuizFormatError as e:
             logger.error(f"Quiz recovery: {path}: the quiz no longer parses: {e}")
             return None
@@ -1128,66 +1253,7 @@ class QuizRunManager:
             if self.active_for_course(opened["course_id"]) and ended_at is None:
                 logger.warning(f"Quiz recovery: course {opened['course_id']} already has a run, {path} skipped")
                 return None
-            run = QuizRun(
-                run_id=opened["run_id"],
-                code=opened["code"],
-                course_id=opened["course_id"],
-                course_name=opened.get("course_name", opened["course_id"]),
-                quiz_id=opened.get("quiz_id", ""),
-                quiz=quiz,
-                variant_choice=list(opened["variant_choice"]),
-                # Only the participants are known; anyone else re-reads the
-                # sheets on joining (read_at=0 makes the 60 s rule pass).
-                roster=Roster(entries={}, sheets_without_column=list(opened.get("sheets_without_column", [])),
-                              read_at=0.0),
-                log=RunLog(self.log_dir, opened["course_id"], opened["run_id"], self.clock),
-                created_at=opened.get("created_at", opened["ts"]),
-                in_room=bool(opened.get("in_room")),
-                leaderboard=bool(opened.get("leaderboard", True)),
-            )
-            if opened.get("join_secret"):
-                run.join_secret = bytes.fromhex(opened["join_secret"])
-            report = None
-            for e in events[1:]:
-                kind = e.get("event")
-                if kind == "join":
-                    entry = RosterEntry(login=e["login"], group=e["group"], row=e.get("row", 0), name=e.get("name", ""))
-                    run.roster.entries[entry.login.casefold()] = entry
-                    run.participants.setdefault(
-                        entry.login.casefold(),
-                        Participant(entry=entry, joined_at=e["ts"], hidden=bool(e.get("hidden"))),
-                    )
-                elif kind == "visibility":
-                    participant = run.participants.get(e["login"].casefold())
-                    if participant is not None:
-                        participant.hidden = bool(e.get("hidden"))
-                elif kind == "question":
-                    run.state, run.question_index = QUESTION, e["question"]
-                    run.asked = e["question"] + 1
-                    run.deadline = e["deadline"]
-                elif kind == "reveal":
-                    run.state = REVEAL
-                    run.next_at = e.get("next_at")
-                elif kind == "hold":
-                    run.next_at = None
-                elif kind == "answer" and e.get("accepted"):
-                    participant = run.participants.get(e["login"].casefold())
-                    if participant is not None:
-                        q = e["question"]
-                        participant.answers[q] = next(
-                            e[k] for k in ("option", "options", "value") if e.get(k) is not None
-                        )
-                        started = run.deadline - run.seconds_for(q)
-                        participant.answer_seconds[q] = max(0.0, e["received"] - started)
-                        # Logs before the question kinds have only `correct`
-                        participant.credit[q] = float(e["credit"]) if "credit" in e else (1.0 if e.get("correct") else 0.0)
-                elif kind == "finish":
-                    run.state, run.ended_at = FINISHED, e["ts"]
-                elif kind == "cancel":
-                    run.state, run.ended_at = CANCELLED, e["ts"]
-                elif kind == "write":
-                    report = _merge_reports(report, e.get("report") or {})
-            run.write_report = report
+            run = replay_events(events, RunLog(self.log_dir, opened["course_id"], opened["run_id"], self.clock))
 
             self.runs[run.run_id] = run
             self.by_code[run.code] = run.run_id

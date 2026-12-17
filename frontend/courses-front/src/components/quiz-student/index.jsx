@@ -124,6 +124,41 @@ export const QuizStudent = () => {
     return () => source.close();
   }, [code, joined]);
 
+  // The page going to the background during an open question (another app,
+  // another tab) and coming back - for the teacher's results only.
+  const openQuestionRef = useRef(false);
+  openQuestionRef.current = !!(snapshot && snapshot.state === "question" && snapshot.answer == null);
+  useEffect(() => {
+    if (!joined) return undefined;
+    let away = false;
+    const send = (value) => {
+      if (away === value) return;
+      if (value && !openQuestionRef.current) return;
+      away = value;
+      fetch(`${API}/${encodeURIComponent(code)}/focus`, {
+        method: "POST",
+        credentials: "include",
+        keepalive: true,
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ away: value }),
+      }).catch(() => {});
+    };
+    const onVisibility = () => send(document.visibilityState === "hidden");
+    const onBlur = () => send(true);
+    const onFocus = () => send(false);
+    const onPageHide = () => send(true);
+    document.addEventListener("visibilitychange", onVisibility);
+    window.addEventListener("blur", onBlur);
+    window.addEventListener("focus", onFocus);
+    window.addEventListener("pagehide", onPageHide);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("blur", onBlur);
+      window.removeEventListener("focus", onFocus);
+      window.removeEventListener("pagehide", onPageHide);
+    };
+  }, [code, joined]);
+
   // Countdown display only.
   useEffect(() => {
     const timer = setInterval(() => {

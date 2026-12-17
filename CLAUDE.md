@@ -235,6 +235,9 @@ Live multiple-choice quiz at the end of a lecture, scores written to the course 
   `open` event carries the quiz text, code and drawn variants); `QuizRunManager.recover` replays
   the logs of the last 24 h at startup (FastAPI lifespan): unfinished runs continue, a finished
   but unwritten run is written. A new state change must be logged with enough data to replay it.
+- **Results** (teacher-only, never in a snapshot): `grading/quiz_results.py` - `results_csv`,
+  `list_runs`; a past run is rebuilt from its log by `quiz_runs.replay_events` (shared with
+  recovery). `GET /admin/quiz-runs/{id}/results.csv`, `GET .../quizzes/{q}/runs`.
 - **SSE** sends full snapshots with a version; unchanged snapshots for a viewer are skipped; a
   stream ends when the run has ended (projector: after the write report). Load test:
   `scripts/quiz-load-test.py`.

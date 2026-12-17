@@ -214,6 +214,11 @@ export const QuizProjector = () => {
             </button>
           )}
           {ended && (
+            <a style={{ ...styles.button("#1976d2"), textDecoration: "none" }} href={`${base}/results.csv`} download>
+              {t("quizAdmin.results")}
+            </a>
+          )}
+          {ended && (
             <button style={styles.button("#555")} onClick={() => navigate(-1)}>
               {t("quizAdmin.back")}
             </button>
