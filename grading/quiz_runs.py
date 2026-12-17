@@ -506,9 +506,13 @@ class QuizRun:
         return self.quiz.questions[i].variants[self.variant_index(i, login)]
 
     def option_order(self, login: str, i: int) -> list[int]:
-        """Per-student shuffle, stable across reconnects (§5.3)."""
-        order = list(range(len(self.variant(i, login or "-").options)))
-        random.Random(f"{self.run_id}:{login.casefold()}:{i}").shuffle(order)
+        """
+        Per-student shuffle, stable across reconnects (§5.3); for an answer
+        pool - of the student's own set from the pool.
+        """
+        key = login.casefold()
+        order = self.variant(i, login or "-").pick_shown(f"{self.run_id}:{key}:{i}:set")
+        random.Random(f"{self.run_id}:{key}:{i}").shuffle(order)
         return order
 
     def points(self) -> list[float]:
@@ -571,7 +575,7 @@ class QuizRun:
             data["answer"] = answer
             if self.state == REVEAL:
                 # The correct answer leaves the server only after the deadline.
-                data["correct"] = variant.correct_answer()
+                data["correct"] = variant.correct_answer(order)
                 share = participant.credit.get(i, 0.0) if participant and answer is not None else 0.0
                 data["answered_correctly"] = answer is not None and share >= 1
                 data["credit"] = round(share, 4)
@@ -630,7 +634,10 @@ class QuizRun:
             variant = self.variant(i, "-")
             data["text"] = variant.text
             data["kind"] = variant.kind
-            if variant.kind in CHOICE_KINDS and (not self.in_room or self.state == REVEAL):
+            if variant.show is not None:
+                # An answer pool: everyone has their own options - none on the projector
+                data["pool"] = True
+            elif variant.kind in CHOICE_KINDS and (not self.in_room or self.state == REVEAL):
                 # In the room only the answers are on the phones (each in its own
                 # order); the projector shows them with the correct one at reveal.
                 data["options"] = [
@@ -640,7 +647,10 @@ class QuizRun:
             if self.state == REVEAL:
                 data["correct"] = variant.correct_answer()
                 answered = [p for p in self.participants.values() if i in p.answers]
-                if variant.kind in CHOICE_KINDS:
+                if variant.show is not None:
+                    data["correct_texts"] = [variant.options[o] for o in variant.correct_options]
+                    data["right"] = sum(1 for p in answered if p.credit.get(i, 0.0) >= 1)
+                elif variant.kind in CHOICE_KINDS:
                     # Multiple choice: how many students ticked each option
                     counts = [0] * len(variant.options)
                     for p in answered:
@@ -1167,8 +1177,9 @@ class QuizRunManager:
             if run.state != QUESTION or question != run.question_index:
                 raise QuizRunError("WRONG_QUESTION", 400, "Этот вопрос сейчас не задан")
             variant = run.variant(question, participant.entry.login)
+            shown = run.option_order(participant.entry.login, question) if variant.show is not None else None
             try:
-                stored = check_answer(variant, option=option, options=options, value=value)
+                stored = check_answer(variant, option=option, options=options, value=value, shown=shown)
             except AnswerError as e:
                 raise QuizRunError(e.code, 400, ANSWER_ERRORS[e.code]) from None
             if question in participant.answers:

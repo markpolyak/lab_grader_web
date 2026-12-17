@@ -414,7 +414,9 @@
         "text": "The answer is a word or term, typed on the phone"
       },
       "correctAnswer": "Correct answer: {{answer}}",
-      "wrongNumbers": "Frequent wrong answers: {{list}}"
+      "wrongNumbers": "Frequent wrong answers: {{list}}",
+      "poolHint": "The answers are on the phones, each student has their own set",
+      "poolCorrect": "Correct answers:"
     },
     "variantsPerStudentMark": "test: up to {{count}} variants per question",
     "variantsPerStudentNoVariants": "test, but every question has one variant - all the same",
@@ -444,7 +446,8 @@
       "cancelled": "cancelled",
       "unfinished": "not finished"
     },
-    "runParticipants": "participants: {{count}}"
+    "runParticipants": "participants: {{count}}",
+    "poolShow": "each student gets their own set: {{right}} correct, {{wrong}} wrong"
   },
   "scoreImport": {
     "title": "Scores from a file",

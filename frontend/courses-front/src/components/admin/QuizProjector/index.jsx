@@ -303,7 +303,22 @@ export const QuizProjector = () => {
           <div style={styles.big}>
             <QuizMarkdown>{snap.text}</QuizMarkdown>
           </div>
-          {snap.in_room && snap.state === "question" && (!snap.kind || snap.kind === "single" || snap.kind === "multiple") && (
+          {snap.pool && snap.state === "question" && <p style={styles.muted}>{t("quizAdmin.projector.poolHint")}</p>}
+          {snap.state === "reveal" && snap.correct_texts && (
+            <div style={{ ...styles.option(true), fontSize: 28 }}>
+              <div style={{ flex: 1 }}>
+                {t("quizAdmin.projector.poolCorrect")}{" "}
+                {snap.correct_texts.map((text, k) => (
+                  <span key={k}>
+                    {k > 0 && " · "}
+                    <QuizMarkdown inline>{text}</QuizMarkdown>
+                  </span>
+                ))}
+              </div>
+              <span>{t("quizAdmin.projector.correctOf", { correct: snap.right, answered: snap.answered })}</span>
+            </div>
+          )}
+          {!snap.pool && snap.in_room && snap.state === "question" && (!snap.kind || snap.kind === "single" || snap.kind === "multiple") && (
             <p style={styles.muted}>{t("quizAdmin.projector.answersOnPhones")}</p>
           )}
           {snap.state === "question" && snap.kind && snap.kind !== "single" && (

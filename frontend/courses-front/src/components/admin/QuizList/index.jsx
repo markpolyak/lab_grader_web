@@ -82,6 +82,7 @@ export const QuizList = () => {
   const [file, setFile] = useState(null);
   const [form, setForm] = useState(EMPTY_FORM);
   const [uploadErrors, setUploadErrors] = useState([]);
+  const [uploadWarnings, setUploadWarnings] = useState([]); // accepted, but worth fixing
   const [busy, setBusy] = useState(false);
   const [preview, setPreview] = useState(null);
   const [runs, setRuns] = useState(null); // past runs of the previewed quiz
@@ -145,6 +146,7 @@ export const QuizList = () => {
   const upload = async () => {
     setBusy(true);
     setUploadErrors([]);
+    setUploadWarnings([]);
     const body = new FormData();
     body.append("file", file);
     Object.entries(form).forEach(([key, value]) => {
@@ -155,7 +157,8 @@ export const QuizList = () => {
       }
     });
     try {
-      await api(base, { method: "POST", body });
+      const saved = await api(base, { method: "POST", body });
+      setUploadWarnings((saved && saved.warnings) || []);
       setFile(null);
       setForm(EMPTY_FORM);
       setSnackbar({ severity: "success", message: t("quizAdmin.uploaded") });
@@ -284,6 +287,13 @@ export const QuizList = () => {
           {file && (
             <>
               {settingsFields(form, setForm)}
+              {uploadWarnings.length > 0 && (
+                <Alert severity="warning">
+                  {uploadWarnings.map((w) => (
+                    <div key={w}>{w}</div>
+                  ))}
+                </Alert>
+              )}
               {uploadErrors.length > 0 && (
                 <Alert severity="error">
                   {uploadErrors.map((e) => (
@@ -376,6 +386,13 @@ export const QuizList = () => {
       <Dialog open={!!preview} onClose={() => setPreview(null)} maxWidth="md" fullWidth>
         <DialogTitle>{preview && preview.title}</DialogTitle>
         <DialogContent dividers>
+          {preview && preview.warnings && preview.warnings.length > 0 && (
+            <Alert severity="warning" style={{ marginBottom: 16 }}>
+              {preview.warnings.map((w) => (
+                <div key={w}>{w}</div>
+              ))}
+            </Alert>
+          )}
           {preview && runs && (
             <div style={{ marginBottom: 24 }}>
               <h3 style={{ margin: "0 0 4px" }}>{t("quizAdmin.runs")}</h3>
@@ -408,6 +425,11 @@ export const QuizList = () => {
                   <div key={vi} style={{ margin: "8px 0 8px 12px" }}>
                     {variant.label && <strong>{variant.label}</strong>}
                     <QuizMarkdown>{variant.text}</QuizMarkdown>
+                    {variant.show && (
+                      <div style={{ color: "#777" }}>
+                        {t("quizAdmin.poolShow", { right: variant.show[0], wrong: variant.show[1] })}
+                      </div>
+                    )}
                     {variant.options.length > 0 && (
                       <ol type="A" style={{ margin: 0 }}>
                         {variant.options.map((option, oi) => {

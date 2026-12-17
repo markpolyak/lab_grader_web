@@ -27,6 +27,8 @@ Lines inside fenced code blocks are never structure.
 from __future__ import annotations
 
 import math
+import math
+import random
 import re
 import unicodedata
 from dataclasses import dataclass, field, replace
@@ -62,6 +64,15 @@ _VARIANT_RE = re.compile(r"^\*\*([^*\n]+?)\s*:\s*\*\*\s*(.*)$")
 _OPTION_RE = re.compile(r"^\s*[-*+]\s+(.*)$")
 _ITALIC_RE = re.compile(r"^\*(?!\*)\S")
 _QUIZ_ID_RE = re.compile(r"[^a-z0-9]+")
+# An answer pool (§9.1): `**Правильные (2):**` / `**Неправильные:**` - checked
+# before `**Вариант А:**`, which the same line would also match.
+_POOL_LABEL_RE = re.compile(
+    r"^\*\*\s*(правильные|неправильные|correct|wrong)\s*(?:\(\s*(\d+)\s*\))?\s*:?\s*\*\*\s*:?\s*$",
+    re.IGNORECASE,
+)
+_POOL_SECTIONS = {"правильные": "correct", "correct": "correct", "неправильные": "wrong", "wrong": "wrong"}
+_POOL_TITLES = {"correct": "Правильные", "wrong": "Неправильные"}
+POOL_SHOW_DEFAULT = (1, 3)
 
 
 class QuizFormatError(ValueError):
@@ -88,6 +99,19 @@ class Variant:
     # Number: the value and the allowed deviation
     number: Decimal | None = None
     tolerance: Decimal | None = None
+    # An answer pool (§9.1): (correct, wrong) shown to each student. `options`
+    # are the correct items then the wrong ones; `correct_options` - the
+    # correct ones; `correct` is -1 (which one a student sees depends on them).
+    show: tuple[int, int] | None = None
+
+    def pick_shown(self, seed: str) -> list[int]:
+        """The option ids one student sees (unordered): `show` correct and wrong ones from the pool."""
+        if self.show is None:
+            return list(range(len(self.options)))
+        rng = random.Random(seed)
+        right = list(self.correct_options)
+        wrong = [o for o in range(len(self.options)) if o not in self.correct_options]
+        return rng.sample(right, self.show[0]) + rng.sample(wrong, self.show[1])
 
     @property
     def decimals(self) -> int:
@@ -102,10 +126,16 @@ class Variant:
             return {"tolerance": format(self.tolerance.normalize(), "f")}
         return {"decimals": self.decimals}
 
-    def correct_answer(self):
-        """The correct answer as the snapshots show it after the reveal."""
+    def correct_answer(self, shown=None):
+        """
+        The correct answer as the snapshots show it after the reveal; for an
+        answer pool - among the options this student saw (`shown`).
+        """
+        if self.show is not None and shown is not None:
+            right = sorted(o for o in shown if o in self.correct_options)
+            return right[0] if self.kind == SINGLE else right
         if self.kind == SINGLE:
-            return self.correct
+            return self.correct if self.show is None else list(self.correct_options)
         if self.kind == MULTIPLE:
             return list(self.correct_options)
         return self.answers[0]
@@ -117,10 +147,14 @@ class Variant:
         ids, or the typed text; validated by `check_answer` first.
         """
         if self.kind == SINGLE:
+            if self.show is not None:
+                return 1.0 if answer in self.correct_options else 0.0
             return 1.0 if answer == self.correct else 0.0
         if self.kind == MULTIPLE:
             chosen, right = set(answer), set(self.correct_options)
-            return max(0.0, (len(chosen & right) - len(chosen - right)) / len(right))
+            # An answer pool: out of the correct options the student was shown
+            total = self.show[0] if self.show is not None else len(right)
+            return max(0.0, (len(chosen & right) - len(chosen - right)) / total)
         if self.kind == NUMBER:
             value = parse_number(answer)
             return 1.0 if value is not None and abs(value - self.number) <= self.tolerance else 0.0
@@ -129,9 +163,11 @@ class Variant:
 
     def to_dict(self, with_answer: bool = True) -> dict:
         data = {"label": self.label, "text": self.text, "options": list(self.options), "kind": self.kind}
+        if self.show is not None:
+            data["show"] = list(self.show)
         if with_answer:
             data["correct"] = self.correct
-            if self.kind == MULTIPLE:
+            if self.kind == MULTIPLE or self.show is not None:
                 data["correct_options"] = list(self.correct_options)
             if self.kind in (NUMBER, TEXT):
                 data["answers"] = list(self.answers)
@@ -206,6 +242,8 @@ class Quiz:
     settings: QuizSettings
     questions: tuple[Question, ...]
     body: str = field(repr=False)
+    # Problems that do not block the upload (§9.4 of the question types plan)
+    warnings: tuple[str, ...] = ()
 
     def question_points(self) -> list[float]:
         return question_points(self.questions, self.settings.max_points)
@@ -470,23 +508,28 @@ class AnswerError(ValueError):
         super().__init__(code)
 
 
-def check_answer(variant: Variant, option=None, options=None, value=None):
+def check_answer(variant: Variant, option=None, options=None, value=None, shown=None):
     """
     Validate an answer for the variant's kind and return it in the stored
     form: an option id, a sorted list of option ids, or the typed text.
+    `shown` - the option ids this student saw (an answer pool); others are wrong.
 
     Raises:
         AnswerError
     """
+    allowed = set(shown) if shown is not None else set(range(len(variant.options)))
+
+    def fits(o) -> bool:
+        return not isinstance(o, bool) and isinstance(o, int) and o in allowed
+
     if variant.kind == SINGLE:
-        if options is not None or value is not None or isinstance(option, bool) \
-                or not isinstance(option, int) or not 0 <= option < len(variant.options):
+        if options is not None or value is not None or not fits(option):
             raise AnswerError("WRONG_OPTION")
         return option
     if variant.kind == MULTIPLE:
         if option is not None or value is not None or not isinstance(options, list) or not options:
             raise AnswerError("WRONG_OPTION")
-        if any(isinstance(o, bool) or not isinstance(o, int) or not 0 <= o < len(variant.options) for o in options):
+        if not all(fits(o) for o in options):
             raise AnswerError("WRONG_OPTION")
         if len(set(options)) != len(options):
             raise AnswerError("WRONG_OPTION")
@@ -509,7 +552,9 @@ def _clean(lines: list[str]) -> str:
     return "\n".join(lines)
 
 
-def _parse_question(heading: str, lines: list[tuple[str, bool]], errors: list[str]) -> Question:
+def _parse_question(heading: str, lines: list[tuple[str, bool]], errors: list[str],
+                    warnings: list[str] | None = None) -> Question:
+    warnings = warnings if warnings is not None else []
     label = _question_label(heading)
 
     # Optional italic subtitle right after the heading - teacher-only.
@@ -524,6 +569,15 @@ def _parse_question(heading: str, lines: list[tuple[str, bool]], errors: list[st
     chunks: list[tuple[str | None, list[tuple[str, bool]]]] = []
     current: tuple[str | None, list[tuple[str, bool]]] | None = None
     for line, in_code in rest:
+        pool = None if in_code else _POOL_LABEL_RE.match(line.strip())
+        if pool:
+            if current is None:
+                current = (None, [])
+                chunks.append(current)
+            # (None, (section, count)) - a marker line inside the variant
+            current[1].append((None, (_POOL_SECTIONS[pool.group(1).lower()],
+                                      int(pool.group(2)) if pool.group(2) else None)))
+            continue
         match = None if in_code else _VARIANT_RE.match(line.strip())
         if match:
             current = (match.group(1).strip(), [(match.group(2), False)] if match.group(2).strip() else [])
@@ -544,12 +598,20 @@ def _parse_question(heading: str, lines: list[tuple[str, bool]], errors: list[st
         where = f"{label}, {variant_label}" if variant_label else label
         text_lines: list[str] = []
         options: list[str] = []
+        sections: dict[str, tuple[int | None, list[str]]] = {}
+        section = None
         for line, in_code in variant_lines:
+            if line is None:
+                section, count = in_code
+                if section in sections:
+                    errors.append(f"{where}: список «{_POOL_TITLES[section]}» повторяется")
+                sections[section] = (count, [])
+                continue
             option = None if in_code else _OPTION_RE.match(line)
             if option:
-                options.append(option.group(1).strip())
+                (sections[section][1] if section else options).append(option.group(1).strip())
                 continue
-            if options:
+            if options or sections:
                 # After the list: blank lines and stray notes are not part of the question.
                 continue
             text_lines.append(line)
@@ -560,7 +622,10 @@ def _parse_question(heading: str, lines: list[tuple[str, bool]], errors: list[st
 
         if not text.strip():
             errors.append(f"{where}: пустой текст вопроса")
-        variant = _build_variant(where, variant_label, text, options, marked, errors)
+        if sections:
+            variant = _build_pool_variant(where, variant_label, text, options, sections, errors, warnings)
+        else:
+            variant = _build_variant(where, variant_label, text, options, marked, errors)
         if variant is not None:
             if variants and variant.kind != variants[0].kind:
                 first = variants[0]
@@ -582,6 +647,52 @@ def _parse_question(heading: str, lines: list[tuple[str, bool]], errors: list[st
         pick = None
     return Question(label=label, subtitle=subtitle, weight=weight, variants=tuple(variants), seconds=seconds,
                     pick=pick or 1)
+
+
+def _build_pool_variant(where, label, text, options, sections, errors, warnings) -> Variant | None:
+    """An answer pool (§9.1): two labelled lists, each student sees some of each."""
+    before = len(errors)
+    if options:
+        errors.append(f"{where}: список с {CORRECT_MARK} и списки «Правильные»/«Неправильные» в одном варианте")
+    for name in ("correct", "wrong"):
+        if name not in sections:
+            errors.append(f"{where}: нет списка «{_POOL_TITLES[name]}»")
+    if len(errors) > before:
+        return None
+    k = sections["correct"][0] if sections["correct"][0] is not None else POOL_SHOW_DEFAULT[0]
+    m = sections["wrong"][0] if sections["wrong"][0] is not None else POOL_SHOW_DEFAULT[1]
+    right, wrong = sections["correct"][1], sections["wrong"][1]
+    seen = set()
+    for item in right + wrong:
+        if item.endswith(CORRECT_MARK):
+            errors.append(f"{where}: {CORRECT_MARK} в списках «Правильные»/«Неправильные» не ставится")
+            break
+    for item in right + wrong:
+        if not item:
+            errors.append(f"{where}: пустой пункт")
+        elif item in seen:
+            errors.append(f"{where}: пункт «{item}» повторяется")
+        seen.add(item)
+    if k < 1 or m < 1:
+        errors.append(f"{where}: в скобках у списка - сколько показывать, от 1")
+    else:
+        if len(right) <= k:
+            errors.append(f"{where}: правильных ответов {len(right)}, показывается {k} "
+                          "(пул не нужен - это обычный вопрос)")
+        if len(wrong) < m:
+            errors.append(f"{where}: неправильных ответов {len(wrong)}, показывается {m}")
+        if not OPTIONS_MIN <= k + m <= OPTIONS_MAX:
+            errors.append(f"{where}: показывается {k + m} вариантов ответа (нужно от {OPTIONS_MIN} до {OPTIONS_MAX})")
+    if len(errors) > before:
+        return None
+    need = math.ceil(len(right) * m / k)
+    if len(wrong) < need:
+        warnings.append(f"{where}: неправильных {len(wrong)} на {len(right)} правильных - "
+                        f"неправильные попадаются чаще (нужно не меньше {need})")
+    return Variant(
+        label=label, text=text, options=tuple(right + wrong), correct=-1,
+        kind=SINGLE if k == 1 else MULTIPLE, correct_options=tuple(range(len(right))), show=(k, m),
+    )
 
 
 def _build_variant(where, label, text, options, marked, errors) -> Variant | None:
@@ -632,7 +743,7 @@ def _build_variant(where, label, text, options, marked, errors) -> Variant | Non
     )
 
 
-def parse_question_bank(body: str) -> tuple[str | None, tuple[Question, ...]]:
+def parse_question_bank(body: str, warnings: list[str] | None = None) -> tuple[str | None, tuple[Question, ...]]:
     """
     Parse the markdown question bank.
 
@@ -650,7 +761,7 @@ def parse_question_bank(body: str) -> tuple[str | None, tuple[Question, ...]]:
 
     def flush():
         if heading is not None:
-            questions.append(_parse_question(heading, collected, errors))
+            questions.append(_parse_question(heading, collected, errors, warnings))
 
     for line, in_code in _structural_lines(body):
         match = None if in_code else _HEADING_RE.match(line)
@@ -693,9 +804,10 @@ def parse_quiz(text: str, overrides: dict | None = None) -> Quiz:
         QuizFormatError
     """
     meta, body = split_front_matter(text)
-    bank_title, questions = parse_question_bank(body)
+    warnings: list[str] = []
+    bank_title, questions = parse_question_bank(body, warnings)
     settings = settings_from({**meta, **(overrides or {})}, default_title=bank_title)
-    return Quiz(settings=settings, questions=questions, body=body)
+    return Quiz(settings=settings, questions=questions, body=body, warnings=tuple(warnings))
 
 
 # ---------------------------------------------------------------------------

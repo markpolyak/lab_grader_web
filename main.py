@@ -3174,6 +3174,8 @@ def _quiz_summary(quiz_id: str, quiz, version: str | None = None) -> dict:
         "variants_per_student": s.variants_per_student,
         # The most variants any question has - per-student variants need > 1
         "max_variants": max((len(q.variants) for q in quiz.questions), default=0),
+        # Not blocking the upload (§9.4 of docs/QUIZ_QUESTION_TYPES_PLAN.md)
+        "warnings": list(quiz.warnings),
     }
 
 

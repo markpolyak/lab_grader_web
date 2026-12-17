@@ -417,7 +417,9 @@
         "text": "答案是词语或术语，在手机上输入"
       },
       "correctAnswer": "正确答案：{{answer}}",
-      "wrongNumbers": "常见错误答案：{{list}}"
+      "wrongNumbers": "常见错误答案：{{list}}",
+      "poolHint": "答案选项在手机上，每位学生各不相同",
+      "poolCorrect": "正确答案："
     },
     "variantsPerStudentMark": "考试：每题最多 {{count}} 个变体",
     "variantsPerStudentNoVariants": "考试，但每题只有一个变体——所有人相同",
@@ -447,7 +449,8 @@
       "cancelled": "已取消",
       "unfinished": "未结束"
     },
-    "runParticipants": "参与者：{{count}}"
+    "runParticipants": "参与者：{{count}}",
+    "poolShow": "每位学生有自己的选项组：正确 {{right}} 个，错误 {{wrong}} 个"
   },
   "scoreImport": {
     "title": "从文件导入分数",

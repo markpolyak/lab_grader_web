@@ -582,7 +582,7 @@ class TestQuizFiles:
         assert data.pop("version")
         assert data == {"id": "lecture-5", "title": "Квиз 5", "short_name": "К5", "questions": 2,
                         "max_points": "2", "seconds_per_question": 30, "reveal_seconds": 10,
-                        "variants_per_student": False, "max_variants": 2}
+                        "variants_per_student": False, "max_variants": 2, "warnings": []}
         stored = (env / "quizzes" / "os" / "lecture-5.md").read_text(encoding="utf-8")
         assert stored.startswith("---\ntitle: Квиз 5\nshort-name: К5\n")
 
@@ -1796,3 +1796,71 @@ class TestResultsHttp:
         assert client.get(f"/admin/quiz-runs/{run_id}/results.csv").status_code == 404
         assert client.get("/admin/courses/os/quizzes/lecture-5/runs").status_code == 404
         assert client.get("/admin/quiz-runs/zzz/results.csv").status_code == 404
+
+
+ANSWER_POOL_BANK = """# Пул ответов
+
+### Вопрос 1 — файловые вызовы, 100%
+Какой системный вызов работает с файловым дескриптором?
+
+**Правильные:**
+- read
+- write
+- lseek
+
+**Неправильные:**
+- fork
+- kill
+- wait
+- brk
+- getpid
+- exec
+- mmap
+- pipe
+- signal
+"""
+
+
+@pytest.mark.anyio
+async def test_answer_pool_run(manager, clock, tmp_path, recorder):
+    quiz = parse_quiz(ANSWER_POOL_BANK, {"short-name": "К9", "max-points": 1, "seconds-per-question": 20})
+    run = await manager.open("os", {}, "k9", quiz)
+    for login in ("alice", "Bob", "carol"):
+        await manager.join(run, login)
+    await manager.start(run)
+    variant = run.variant(0, "alice")
+    sets = {}
+    for login in ("alice", "Bob", "carol"):
+        snap = run.student_snapshot(login, clock.now)
+        ids = [o["id"] for o in snap["options"]]
+        assert len(ids) == 4 and len([o for o in ids if o in variant.correct_options]) == 1
+        assert snap["kind"] == "single" and "correct" not in snap
+        assert ids == [o["id"] for o in run.student_snapshot(login, clock.now)["options"]]   # stable
+        sets[login] = ids
+    projector = run.projector_snapshot(clock.now)
+    assert projector["pool"] is True and "options" not in projector
+
+    right = next(o for o in sets["alice"] if o in variant.correct_options)
+    assert await manager.answer(run, "alice", 0, right) is True
+    bob_wrong = next(o for o in sets["Bob"] if o not in variant.correct_options)
+    assert await manager.answer(run, "Bob", 0, bob_wrong) is False
+    foreign = next(o for o in range(len(variant.options)) if o not in sets["carol"])
+    with pytest.raises(QuizRunError) as e:
+        await manager.answer(run, "carol", 0, foreign)
+    assert e.value.code == "WRONG_OPTION"
+
+    await manager.reveal_if_due(run, 0, force=True)
+    assert run.student_snapshot("alice", clock.now)["correct"] == right
+    bob = run.student_snapshot("Bob", clock.now)
+    assert bob["correct"] in sets["Bob"] and bob["correct"] in variant.correct_options
+    projector = run.projector_snapshot(clock.now)
+    assert projector["correct_texts"] == ["read", "write", "lseek"] and projector["right"] == 1
+    assert "distribution" not in projector
+
+    # The same sets after a restart
+    await manager.finish(run)
+    await settle()
+    from grading.quiz_results import find_run_log, load_run
+    past = load_run(find_run_log(str(tmp_path / "logs"), run.run_id)[1])
+    assert past.option_order("Bob", 0) == run.option_order("Bob", 0)
+    assert past.participants["alice"].credit == {0: 1.0}

@@ -221,3 +221,71 @@ class TestPools:
     def test_points_per_slot(self):
         quiz = parse_quiz("---\ntitle: Т\nshort-name: К1\nmax-points: 4\n---\n" + POOL)
         assert quiz.question_points() == [1.0, 1.0, 2.0]
+
+
+def pool_bank(right=3, wrong=9, head_right="**Правильные:**", head_wrong="**Неправильные:**", label="**Вариант А:** "):
+    items_right = "".join(f"- r{i}\n" for i in range(right))
+    items_wrong = "".join(f"- w{i}\n" for i in range(wrong))
+    return f"### Вопрос 3, 10%\n{label}Какой?\n\n{head_right}\n{items_right}\n{head_wrong}\n{items_wrong}"
+
+
+class TestAnswerPool:
+    def test_single_choice_pool(self):
+        variant = one(pool_bank()).variants[0]
+        assert variant.kind == SINGLE and variant.show == (1, 3) and variant.correct == -1
+        assert variant.options[:3] == ("r0", "r1", "r2") and variant.correct_options == (0, 1, 2)
+        assert variant.text == "Какой?"
+        shown = variant.pick_shown("run:alice:0:set")
+        assert len(shown) == 4 and len([o for o in shown if o < 3]) == 1
+        assert shown == variant.pick_shown("run:alice:0:set")   # stable
+        right = next(o for o in shown if o < 3)
+        assert variant.correct_answer(shown) == right
+        assert variant.credit(right) == 1.0 and variant.credit(shown[-1]) == 0.0
+        assert check_answer(variant, option=right, shown=shown) == right
+        other = next(o for o in range(12) if o not in shown)
+        with pytest.raises(AnswerError):
+            check_answer(variant, option=other, shown=shown)   # not in the student's set
+
+    def test_multiple_choice_pool_partial(self):
+        variant = one(pool_bank(4, 6, "**Правильные (2):**", "**Неправильные (2):**")).variants[0]
+        assert variant.kind == MULTIPLE and variant.show == (2, 2)
+        shown = variant.pick_shown("s")
+        right = [o for o in shown if o < 4]
+        wrong = [o for o in shown if o >= 4]
+        assert len(right) == 2 and variant.correct_answer(shown) == sorted(right)
+        assert variant.credit(sorted(right)) == 1.0
+        assert variant.credit([right[0]]) == 0.5
+        assert variant.credit([right[0], wrong[0]]) == 0.0
+
+    def test_english_labels_colon_outside_no_variant_label(self):
+        variant = one(pool_bank(head_right="**Correct**:", head_wrong="**WRONG (2):**", label="")).variants[0]
+        assert variant.show == (1, 2) and variant.label is None
+
+    def test_frequency_warning_not_an_error(self):
+        quiz = parse_quiz("---\ntitle: Т\nshort-name: К1\nmax-points: 1\n---\n" + pool_bank(3, 5))
+        assert quiz.warnings == (
+            "Вопрос 3, Вариант А: неправильных 5 на 3 правильных - неправильные попадаются чаще (нужно не меньше 9)",
+        )
+        assert parse_quiz("---\ntitle: Т\nshort-name: К1\nmax-points: 1\n---\n" + pool_bank()).warnings == ()
+
+    def test_errors(self):
+        where = "Вопрос 3, Вариант А"
+        assert errors(pool_bank(1, 3)) == [f"{where}: правильных ответов 1, показывается 1 (пул не нужен - это обычный вопрос)"]
+        assert errors(pool_bank(3, 2)) == [f"{where}: неправильных ответов 2, показывается 3"]
+        assert errors(pool_bank(9, 9, "**Правильные (5):**", "**Неправильные (4):**")) == [
+            f"{where}: показывается 9 вариантов ответа (нужно от 2 до 8)"]
+        assert errors(pool_bank(head_wrong="**Правильные:**")) == [
+            f"{where}: список «Правильные» повторяется", f"{where}: нет списка «Неправильные»"]
+        assert errors("### Вопрос 3\n**Вариант А:** Какой?\n- a ✓\n- b\n**Правильные:**\n- r0\n- r1\n"
+                      "**Неправильные:**\n- w0\n- w1\n- w2\n") == [
+            f"{where}: список с ✓ и списки «Правильные»/«Неправильные» в одном варианте"]
+        assert errors(pool_bank(3, 9).replace("- r1\n", "- r1 ✓\n")) == [
+            f"{where}: ✓ в списках «Правильные»/«Неправильные» не ставится"]
+        assert errors(pool_bank(3, 9).replace("- w3\n", "- r0\n")) == [f"{where}: пункт «r0» повторяется"]
+        assert errors(pool_bank(head_right="**Правильные (0):**")) == [
+            f"{where}: в скобках у списка - сколько показывать, от 1"]
+
+    def test_ordinary_list_unchanged(self):
+        """Without the labelled lists nothing changes: several ✓ is multiple choice."""
+        question = one(MULTI)
+        assert question.kind == MULTIPLE and question.variants[0].show is None

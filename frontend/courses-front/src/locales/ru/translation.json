@@ -414,7 +414,9 @@
         "text": "Ответ - слово или термин, вводится на телефоне"
       },
       "correctAnswer": "Правильный ответ: {{answer}}",
-      "wrongNumbers": "Частые неверные ответы: {{list}}"
+      "wrongNumbers": "Частые неверные ответы: {{list}}",
+      "poolHint": "Варианты ответа - на телефонах, у каждого свой набор",
+      "poolCorrect": "Правильные ответы:"
     },
     "variantsPerStudentMark": "контрольная: до {{count}} вариантов у вопроса",
     "variantsPerStudentNoVariants": "контрольная, но у вопросов по одному варианту - всем одинаковые",
@@ -444,7 +446,8 @@
       "cancelled": "отменён",
       "unfinished": "не завершён"
     },
-    "runParticipants": "участников: {{count}}"
+    "runParticipants": "участников: {{count}}",
+    "poolShow": "у каждого студента свой набор: правильных {{right}}, неправильных {{wrong}}"
   },
   "scoreImport": {
     "title": "Баллы из файла",
