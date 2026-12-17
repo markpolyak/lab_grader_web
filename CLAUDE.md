@@ -238,6 +238,9 @@ Live multiple-choice quiz at the end of a lecture, scores written to the course 
 - **Results** (teacher-only, never in a snapshot): `grading/quiz_results.py` - `results_csv`,
   `list_runs`; a past run is rebuilt from its log by `quiz_runs.replay_events` (shared with
   recovery). `GET /admin/quiz-runs/{id}/results.csv`, `GET .../quizzes/{q}/runs`.
+  `write_scores(comments=...)` adds a Sheets comment thread (`insertComment`, not a note) to a
+  written score cell; a failed comment never fails the score (`comment_error` in the report).
+  Check access with `scripts/sheets-comment-probe.py`.
 - **SSE** sends full snapshots with a version; unchanged snapshots for a viewer are skipped; a
   stream ends when the run has ended (projector: after the write report). Load test:
   `scripts/quiz-load-test.py`.

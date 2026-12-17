@@ -87,8 +87,9 @@ class Recorder:
         self.reads += 1
         return self.roster
 
-    def write(self, course_info, short_name, scores):
+    def write(self, course_info, short_name, scores, comments=None):
         self.writes.append({g: [(e.login, s) for e, s in items] for g, items in scores.items()})
+        self.comments = comments
         report = {}
         for group, items in scores.items():
             if group in self.fail_groups:
@@ -369,7 +370,8 @@ class TestSnapshots:
 
 
 class FakeWorksheet:
-    def __init__(self, title, values):
+    def __init__(self, title, values, sheet_id=7):
+        self.id = sheet_id
         self.title = title
         self.values = values
         self.updates = []
@@ -382,8 +384,16 @@ class FakeWorksheet:
 
 
 class FakeSpreadsheet:
-    def __init__(self, *sheets):
+    def __init__(self, *sheets, comment_state="ALL_SAVED"):
         self.sheets = {s.title: s for s in sheets}
+        self.requests = []
+        self.comment_state = comment_state
+
+    def batch_update(self, body):
+        self.requests.append(body)
+        if isinstance(self.comment_state, Exception):
+            raise self.comment_state
+        return {"commentUpdateState": self.comment_state}
 
     def worksheets(self):
         return list(self.sheets.values())
@@ -452,6 +462,32 @@ class TestWriteScores:
         (data, kwargs), = sheet.updates
         assert data == [{"range": "C3", "values": [["1,5"]]}]
         assert kwargs["raw"] is False
+
+    def test_comments_only_on_written_cells(self):
+        sheet = group_sheet("4431", [["1", "Иванов", "", "alice"], ["2", "Петров", "н", "bob"]])
+        spreadsheet = FakeSpreadsheet(sheet)
+        alice = RosterEntry("alice", "4431", 3, "Иванов")
+        bob = RosterEntry("bob", "4431", 4, "Петров")
+        report = write_scores(spreadsheet, "К5", {"4431": [(alice, "1"), (bob, "0")]}, ",",
+                              {"alice": "уходил", "bob": "уходил"})
+        assert report["4431"]["comments"] == 1 and report["4431"]["comment_error"] is None
+        (body,) = spreadsheet.requests
+        assert body == {"requests": [{"insertComment": {
+            "content": "уходил", "coordinate": {"sheetId": 7, "rowIndex": 2, "columnIndex": 2}}}]}
+
+    def test_failed_comment_keeps_the_score(self):
+        sheet = group_sheet("4431", [["1", "Иванов", "", "alice"]])
+        alice = RosterEntry("alice", "4431", 3, "Иванов")
+        for state in ("ALL_FAILED_UNKNOWN_REASON", RuntimeError("403 PERMISSION_DENIED")):
+            sheet.updates.clear()
+            report = write_scores(FakeSpreadsheet(sheet, comment_state=state), "К5", {"4431": [(alice, "1")]}, ",",
+                                  {"alice": "уходил"})
+            assert report["4431"]["written"] == ["alice"] and report["4431"]["error"] is None
+            assert report["4431"]["comments"] == 0 and report["4431"]["comment_error"]
+        # No comments - no extra request
+        spreadsheet = FakeSpreadsheet(group_sheet("4431", [["1", "Иванов", "", "alice"]]))
+        write_scores(spreadsheet, "К5", {"4431": [(alice, "1")]}, ",")
+        assert spreadsheet.requests == []
 
     def test_missing_column_and_broken_sheet(self):
         spreadsheet = FakeSpreadsheet(group_sheet("4431", [["1", "И", "", "a"]], with_column=False))
@@ -1641,6 +1677,18 @@ class TestAway:
         for login in ("alice", "Bob"):
             await manager.join(run, login)
         return run
+
+    async def test_comment_text_goes_to_the_writer(self, manager, run, clock, recorder):
+        await manager.start(run)
+        clock.now += 2
+        await manager.focus(run, "Bob", True)
+        clock.now += 6.4
+        await manager.focus(run, "Bob", False)
+        await manager.finish(run)
+        await settle()
+        assert set(recorder.comments) == {"Bob"}
+        assert recorder.comments["Bob"].endswith("- В1: 1× 6 с. Всего 1×, 6 с.")
+        assert run.write_report["4431"]["comments"] == 0  # the fake writer adds none
 
     async def test_counts_only_during_an_unanswered_question(self, manager, run, clock):
         await manager.focus(run, "alice", True)        # lobby - not counted

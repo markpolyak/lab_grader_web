@@ -3017,10 +3017,10 @@ def _read_quiz_roster(course_info: dict, short_name: str):
     )
 
 
-def _write_quiz_scores(course_info: dict, short_name: str, scores: dict):
-    """Blocking: write scores into the group sheets (runs in a thread)."""
+def _write_quiz_scores(course_info: dict, short_name: str, scores: dict, comments: dict | None = None):
+    """Blocking: write scores (and teacher-only cell comments) into the group sheets (runs in a thread)."""
     spreadsheet = sheets_client().open_by_key(course_info.get("google", {}).get("spreadsheet"))
-    return write_scores(spreadsheet, short_name, scores, get_decimal_separator(spreadsheet))
+    return write_scores(spreadsheet, short_name, scores, get_decimal_separator(spreadsheet), comments)
 
 
 QUIZ_RUNS = QuizRunManager(roster_reader=_read_quiz_roster, score_writer=_write_quiz_scores, log_dir=LOG_DIR)

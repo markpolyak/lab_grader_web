@@ -206,20 +206,26 @@ def read_roster(spreadsheet, info_sheet: str | None, name_column: int, short_nam
 
 
 def write_scores(spreadsheet, short_name: str, scores: dict[str, list[tuple[RosterEntry, str]]],
-                 separator: str) -> dict[str, dict]:
+                 separator: str, comments: dict[str, str] | None = None) -> dict[str, dict]:
     """
     Write scores, one `batch_update` per sheet; only empty cells are written.
 
     Args:
         scores: group -> [(entry, score as "1.5")]
+        comments: login -> text of a comment (a Sheets comment thread, not a
+            note: editors see it, viewers do not) on that student's written
+            cell. A failed comment never fails the score.
 
     Returns:
         group -> {"written": [logins], "skipped": [{"login", "name", "value"}],
-                  "missing_column": bool, "error": str | None}
+                  "missing_column": bool, "error": str | None,
+                  "comments": int, "comment_error": str | None}
     """
+    comments = comments or {}
     report = {}
     for group, items in scores.items():
-        result = {"written": [], "skipped": [], "missing_column": False, "error": None}
+        result = {"written": [], "skipped": [], "missing_column": False, "error": None,
+                  "comments": 0, "comment_error": None}
         report[group] = result
         try:
             worksheet = spreadsheet.worksheet(group)
@@ -244,7 +250,47 @@ def write_scores(spreadsheet, short_name: str, scores: dict[str, list[tuple[Rost
         except Exception as e:  # one broken sheet must not lose the others
             logger.exception(f"Quiz: writing scores to sheet '{group}' failed")
             result["error"] = str(e)
+            continue
+        notes = [(e, comments[e.login]) for e, _ in updates if comments.get(e.login)]
+        if notes:
+            try:
+                _insert_comments(spreadsheet, worksheet.id, col, notes)
+                result["comments"] = len(notes)
+            except Exception as e:
+                logger.warning(f"Quiz: comments on sheet '{group}' not saved: {e}")
+                result["comment_error"] = str(e)
     return report
+
+
+def _insert_comments(spreadsheet, sheet_id: int, col: int, notes: list[tuple[RosterEntry, str]]) -> None:
+    """Comment threads (Sheets API `insertComment`) on the score cells, one batch."""
+    response = spreadsheet.batch_update({"requests": [
+        {"insertComment": {
+            "content": text[:2000],
+            "coordinate": {"sheetId": sheet_id, "rowIndex": entry.row - 1, "columnIndex": col - 1},
+        }}
+        for entry, text in notes
+    ]})
+    state = (response or {}).get("commentUpdateState")
+    if state not in (None, "ALL_SAVED", "NO_UPDATES_REQUESTED"):
+        raise RuntimeError(f"commentUpdateState={state}")
+
+
+def away_comment(run: "QuizRun", participant: "Participant") -> str | None:
+    """Text of the teacher-only cell comment, or None if the student never left the page."""
+    if not participant.away_count:
+        return None
+    parts = [
+        f"В{i + 1}: {participant.away_count[i]}× {participant.away_seconds.get(i, 0.0):.0f} с"
+        for i in sorted(participant.away_count)
+    ]
+    total = sum(participant.away_count.values())
+    seconds = sum(participant.away_seconds.values())
+    return (
+        f"Квиз «{run.quiz.settings.title}»: во время вопросов уходил со страницы "
+        f"(другое приложение, вкладка или погасший экран) - {'; '.join(parts)}. "
+        f"Всего {total}×, {seconds:.0f} с."
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -1019,9 +1065,15 @@ class QuizRunManager:
 
     async def _write(self, run: QuizRun) -> None:
         pending = self._pending_scores(run)
+        comments = {}
+        for p in run.participants.values():
+            text = away_comment(run, p)
+            if text:
+                comments[p.entry.login] = text
         try:
             report = await asyncio.to_thread(
-                self.score_writer, self._course_info.get(run.run_id, {}), run.quiz.settings.short_name, pending
+                self.score_writer, self._course_info.get(run.run_id, {}), run.quiz.settings.short_name, pending,
+                comments,
             ) if pending else {}
         except Exception as e:
             logger.exception(f"Quiz run {run.run_id}: writing scores failed")
@@ -1322,5 +1374,7 @@ def _merge_reports(old: dict | None, new: dict) -> dict:
             "skipped": list(before.get("skipped", [])) + list(data.get("skipped", [])),
             "missing_column": data.get("missing_column", False),
             "error": data.get("error"),
+            "comments": before.get("comments", 0) + data.get("comments", 0),
+            "comment_error": data.get("comment_error"),
         }
     return merged
