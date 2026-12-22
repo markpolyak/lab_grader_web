@@ -780,6 +780,10 @@ class TestQuizColumn:
         assert quiz_column(values, " 05.11.2026 ") == 4
         assert quiz_column(values, "Иванов") is None       # student rows are not headers
         assert quiz_column(values, "19.11.2026") is None
+        # Not a date: also found in the first row (a merged header over a group of columns)
+        assert quiz_column(values, "Посещаемость лекций") == 4
+        assert quiz_column([["", "Тест / КР"], ["№", ""]], "Тест / КР") == 2
+        assert quiz_column([["", "Тест / КР"], ["№", "Тест / КР2"]], "Тест / КР2") == 2
 
     def test_scores_go_to_the_lecture_column(self):
         sheet = self.sheet()

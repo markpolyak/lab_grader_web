@@ -255,20 +255,11 @@ def read_sheets(spreadsheet, info_sheet: str | None) -> list[Sheet]:
 
 def find_column(values: list[list[str]], column: str) -> int | None:
     """
-    1-based column of `column`: the second row first (as quizzes, dates by
-    value), then the first row - exact text, and never for a date-like name:
-    the first row holds lab deadlines.
+    1-based column of `column` - the same rule as a quiz (`quiz_column`):
+    the second row first (dates by value), then the first row - exact text,
+    and never for a date-like name: the first row holds lab deadlines.
     """
-    col = quiz_column(values, column)
-    if col is not None:
-        return col
-    wanted = (column or "").strip()
-    if not wanted or parse_date_label(wanted) is not None or not values:
-        return None
-    for idx, value in enumerate(values[DEADLINE_ROW - 1]):
-        if (value or "").strip() == wanted:
-            return idx + 1
-    return None
+    return quiz_column(values, column)
 
 
 def list_columns(sheets: list[Sheet]) -> list[dict]:

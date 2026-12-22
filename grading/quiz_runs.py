@@ -108,11 +108,11 @@ def _same_date(a, b) -> bool:
 
 def quiz_column(values: list[list[str]], short_name: str) -> int | None:
     """
-    1-based column whose header in the SECOND row is `short_name` (§2 of the plan).
-
-    Only that row: the first one holds lab deadlines - dates - and a quiz used
-    for attendance is named by the lecture's date, so a whole-sheet search
-    could land in a lab's column.
+    1-based column whose header in the SECOND row is `short_name` (§2 of the
+    plan); failing that, the FIRST row - exact text only, and never for a
+    date-like name: the first row holds lab deadlines (dates), and a quiz
+    used for attendance is named by the lecture's date, so it could land in
+    a lab's column. No other rows: student rows are not headers.
 
     The header is compared as displayed, and for dates by value: the API gives
     the cell as formatted (`03.11` when the format hides the year), while the
@@ -127,6 +127,9 @@ def quiz_column(values: list[list[str]], short_name: str) -> int | None:
             return idx + 1
     wanted_date = parse_date_label(wanted)
     if wanted_date is None:
+        for idx, value in enumerate(values[0]):
+            if (value or "").strip() == wanted:
+                return idx + 1
         return None
     for idx, value in enumerate(header):
         cell_date = parse_date_label(value)
