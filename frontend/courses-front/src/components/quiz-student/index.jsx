@@ -284,7 +284,7 @@ export const QuizStudent = () => {
   const kind = s.kind || "single";
   const current = draft.question === s.question ? draft : { question: s.question, picked: [], typed: "" };
   const updateDraft = (change) => setDraft({ ...current, ...change });
-  const open = s.state === "question" && answered === null;
+  const open = s.state === "question" && answered === null && !s.closed;
   const correctList = Array.isArray(s.correct) ? s.correct : [s.correct];
   const mineList = Array.isArray(answered) ? answered : answered === null ? [] : [answered];
   // Picked or typed but "Ответить" not pressed yet - it is not an answer until then
@@ -305,14 +305,22 @@ export const QuizStudent = () => {
     return t("quiz.wrong");
   };
 
+  const noCopy = (e) => {
+    if (e.target && e.target.tagName === "INPUT") return;
+    e.preventDefault();
+  };
   return (
-    <Page>
+    <Page onCopy={noCopy} onCut={noCopy} onContextMenu={noCopy}>
       <Card>
         {offline && <OfflineBadge>{t("quiz.reconnecting")}</OfflineBadge>}
         {header}
         {error && error !== "oauth_failed" && <Hint $error>{t(errorKey(error), { defaultValue: error })}</Hint>}
 
         {s.state === "lobby" && <Status>{t("quiz.waiting")}</Status>}
+        {s.focus_rule && (s.state === "lobby" || s.state === "question") && !s.closed && (
+          <Hint $error>{t("quiz.focusRule")}</Hint>
+        )}
+        {s.closed && <Status style={{ color: "#c62828" }}>{t("quiz.closedAway")}</Status>}
 
         {(s.state === "question" || s.state === "reveal") && (s.options || !isChoice(kind)) && (
           <>

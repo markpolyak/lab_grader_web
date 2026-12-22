@@ -35,7 +35,7 @@ def _question_cell(run: QuizRun, participant, i: int) -> str:
         if i in participant.answer_seconds:
             parts.append(f"{_decimal(participant.answer_seconds[i])} с")
     elif i < run.asked:
-        parts.append("—")
+        parts.append("закрыт: уход" if run.answer_closed(participant, i) else "—")
     if participant.away_count.get(i):
         parts.append(f"уход {participant.away_count[i]}× {_decimal(participant.away_seconds.get(i, 0.0))} с")
     return " · ".join(parts)

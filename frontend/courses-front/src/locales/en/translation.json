@@ -331,7 +331,8 @@
       "JOIN_CLOSED": "Joining is closed: the quiz is under way",
       "WRONG_OPTION": "This answer does not fit the question",
       "BAD_NUMBER": "Enter a number: digits, a point or a comma",
-      "TOO_LONG": "The answer is too long"
+      "TOO_LONG": "The answer is too long",
+      "AWAY_CLOSED": "Answer closed: you left the page during the question"
     },
     "questionOnScreen": "The question is on the screen in the room",
     "nextIn": "Next question in {{seconds}} s",
@@ -348,7 +349,9 @@
     "textPlaceholder": "Answer",
     "yourValues": "Your values:",
     "pickedUnsent": "Ticked: {{count}} - press “Answer”",
-    "submitNow": "Press “Answer” or your answer will not count"
+    "submitNow": "Press “Answer” or your answer will not count",
+    "focusRule": "Stay on this page during a question: switching to another app or tab closes your answer to it",
+    "closedAway": "You left the page - the answer to this question is closed"
   },
   "quizAdmin": {
     "title": "Quizzes",
@@ -452,7 +455,9 @@
     },
     "runParticipants": "participants: {{count}}",
     "poolShow": "each student gets their own set: {{right}} correct, {{wrong}} wrong",
-    "tableAnswer": "answer"
+    "tableAnswer": "answer",
+    "awayClose": "Close the answer on leaving the page",
+    "awayCloseHint": "If during a question a student spends 3 s or more in total outside the quiz page (another app or tab), their answer to that question is closed. Students see the rule on their phones."
   },
   "scoreImport": {
     "title": "Scores from a file",

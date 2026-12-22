@@ -334,7 +334,8 @@
       "JOIN_CLOSED": "已停止加入：测验正在进行",
       "WRONG_OPTION": "答案与题目不符",
       "BAD_NUMBER": "请输入数字：数字、小数点或逗号",
-      "TOO_LONG": "答案太长"
+      "TOO_LONG": "答案太长",
+      "AWAY_CLOSED": "无法作答：答题期间你离开过页面"
     },
     "questionOnScreen": "题目显示在教室屏幕上",
     "nextIn": "{{seconds}} 秒后下一题",
@@ -351,7 +352,9 @@
     "textPlaceholder": "答案",
     "yourValues": "你的数值：",
     "pickedUnsent": "已选 {{count}} 项 - 请点击“提交”",
-    "submitNow": "请点击“提交”，否则答案不计分"
+    "submitNow": "请点击“提交”，否则答案不计分",
+    "focusRule": "答题期间请勿离开此页面：切换到其他应用或标签页后，本题将无法作答",
+    "closedAway": "你离开过页面 - 本题已无法作答"
   },
   "quizAdmin": {
     "title": "测验",
@@ -455,7 +458,9 @@
     },
     "runParticipants": "参与者：{{count}}",
     "poolShow": "每位学生有自己的选项组：正确 {{right}} 个，错误 {{wrong}} 个",
-    "tableAnswer": "答案"
+    "tableAnswer": "答案",
+    "awayClose": "离开页面即关闭作答",
+    "awayCloseHint": "答题期间学生离开测验页面（其他应用或标签页）累计 3 秒及以上，本题即关闭作答。学生在手机上可看到此规则。"
   },
   "scoreImport": {
     "title": "从文件导入分数",

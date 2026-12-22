@@ -9,6 +9,10 @@ export const Page = styled.div`
   padding: 16px;
   box-sizing: border-box;
   background: #f5f5f7;
+  /* The question and the options cannot be selected or copied */
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
 `;
 
 export const Card = styled.div`
@@ -105,6 +109,8 @@ export const AnswerButton = styled.button`
 `;
 
 export const AnswerInput = styled.input`
+  user-select: text;
+  -webkit-user-select: text;
   min-height: 56px;
   width: 100%;
   box-sizing: border-box;

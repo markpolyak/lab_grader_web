@@ -92,6 +92,7 @@ export const QuizList = () => {
   const [editForm, setEditForm] = useState(EMPTY_FORM);
   const [editErrors, setEditErrors] = useState([]);
   const [inRoom, setInRoom] = useState(false);
+  const [awayClose, setAwayClose] = useState(false);
   const [leaderboard, setLeaderboard] = useState(true);
   const [snackbar, setSnackbar] = useState(null);
   // Chosen column and direction, remembered in a cookie for the next visit.
@@ -194,7 +195,7 @@ export const QuizList = () => {
       const data = await api(`${base}/${encodeURIComponent(quizId)}/runs`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ in_room: inRoom, leaderboard }),
+        body: JSON.stringify({ in_room: inRoom, leaderboard, away_close: awayClose }),
       });
       navigate(`/admin/quiz-runs/${data.run_id}`);
     } catch (err) {
@@ -347,6 +348,7 @@ export const QuizList = () => {
                         <>
                           <Button size="small" variant="contained" onClick={() => {
                               setInRoom(false);
+                              setAwayClose(false);
                               setLeaderboard(true);
                               setToRun(quiz);
                             }}>
@@ -515,7 +517,10 @@ export const QuizList = () => {
               <Checkbox
                 checked={inRoom}
                 disabled={!!(toRun && toRun.variants_per_student)}
-                onChange={(e) => setInRoom(e.target.checked)}
+                onChange={(e) => {
+                  setInRoom(e.target.checked);
+                  setAwayClose(e.target.checked);
+                }}
               />
             }
             label={t("quizAdmin.inRoom")}
@@ -523,6 +528,12 @@ export const QuizList = () => {
           <div style={{ color: "#666", fontSize: 14, maxWidth: 480 }}>
             {toRun && toRun.variants_per_student ? t("quizAdmin.inRoomNoVariants") : t("quizAdmin.inRoomHint")}
           </div>
+          <FormControlLabel
+            style={{ marginTop: 12 }}
+            control={<Checkbox checked={awayClose} onChange={(e) => setAwayClose(e.target.checked)} />}
+            label={t("quizAdmin.awayClose")}
+          />
+          <div style={{ color: "#666", fontSize: 14, maxWidth: 480 }}>{t("quizAdmin.awayCloseHint")}</div>
           <FormControlLabel
             style={{ marginTop: 12 }}
             control={<Checkbox checked={leaderboard} onChange={(e) => setLeaderboard(e.target.checked)} />}

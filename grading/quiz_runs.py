@@ -49,6 +49,10 @@ logger = logging.getLogger(__name__)
 CODE_ALPHABET = "abcdefghjkmnpqrstuvwxyz23456789"
 CODE_LENGTH = 6
 ANSWER_GRACE_SECONDS = 1.0
+# "Close the answer on leaving the page" (chosen at opening): once a student's
+# time away from the page during one question adds up to this, their answer
+# to that question is no longer accepted.
+AWAY_CLOSE_SECONDS = 3.0
 ROSTER_REREAD_SECONDS = 60
 FINISHED_CODE_TTL_SECONDS = 3600
 FIRST_STUDENT_ROW = 3
@@ -397,6 +401,9 @@ class QuizRun:
     in_room: bool = False
     # Leaderboard on the projector and places on the phones (chosen at opening)
     leaderboard: bool = True
+    # Close a question's answer once the time away from the page during it
+    # reaches AWAY_CLOSE_SECONDS (chosen at opening)
+    away_close: bool = False
     _ranking_cache: tuple | None = field(default=None, repr=False)
 
     # -- leaderboard -------------------------------------------------------
@@ -506,6 +513,10 @@ class QuizRun:
         random.Random(f"{self.run_id}:{i}:rows").shuffle(rows)
         return variant.rows[rows[participant.order % len(rows)]]
 
+    def answer_closed(self, participant: "Participant", i: int) -> bool:
+        """Question i is closed for this student: they were away from the page too long during it."""
+        return self.away_close and participant.away_seconds.get(i, 0.0) >= AWAY_CLOSE_SECONDS
+
     def option_order(self, login: str, i: int) -> list[int]:
         """
         Per-student shuffle, stable across reconnects (§5.3); for an answer
@@ -557,6 +568,8 @@ class QuizRun:
     def student_snapshot(self, login: str | None, now: float) -> dict:
         data = self._base(now)
         data["in_room"] = self.in_room
+        # The phone warns about the rule (the name avoids "away": no away data on phones)
+        data["focus_rule"] = self.away_close
         participant = self.participants.get(login.casefold()) if login else None
         data["joined"] = participant is not None
         if self.state in (QUESTION, REVEAL):
@@ -577,6 +590,8 @@ class QuizRun:
                 data["precision"] = precision
             answer = participant.answers.get(i) if participant else None
             data["answer"] = answer
+            if participant is not None and answer is None and self.answer_closed(participant, i):
+                data["closed"] = True
             if self.state == REVEAL and not (base.rows and variant is base):
                 # The correct answer leaves the server only after the deadline.
                 data["correct"] = variant.correct_answer(order)
@@ -746,6 +761,7 @@ def replay_events(events: list[dict], log: RunLog) -> QuizRun:
         created_at=opened.get("created_at", opened["ts"]),
         in_room=bool(opened.get("in_room")),
         leaderboard=bool(opened.get("leaderboard", True)),
+        away_close=bool(opened.get("away_close")),
     )
     report = None
     for e in events[1:]:
@@ -866,7 +882,7 @@ class QuizRunManager:
     # -- opening -----------------------------------------------------------
 
     async def open(self, course_id: str, course_info: dict, quiz_id: str, quiz: Quiz, in_room: bool = False,
-                   leaderboard: bool = True) -> QuizRun:
+                   leaderboard: bool = True, away_close: bool = False) -> QuizRun:
         """lobby: read the roster, pick the variants, issue the code. 409 if the course has a run going."""
         if in_room and quiz.settings.variants_per_student:
             raise QuizRunError(
@@ -898,6 +914,7 @@ class QuizRunManager:
                 created_at=self.clock(),
                 in_room=in_room,
                 leaderboard=leaderboard,
+                away_close=away_close,
             )
             self.runs[run_id] = run
             self.by_code[run.code] = run_id
@@ -908,7 +925,7 @@ class QuizRunManager:
                 "open", run_id=run_id, code=run.code, course_id=course_id, course_name=run.course_name,
                 created_at=run.created_at, quiz_text=build_quiz_file(quiz.settings, quiz.body),
                 variant_choice=run.variant_choice,
-                in_room=in_room, leaderboard=leaderboard,
+                in_room=in_room, leaderboard=leaderboard, away_close=away_close,
                 quiz_id=quiz_id, settings=quiz.settings.to_front_matter(),
                 variants="per-student" if quiz.settings.variants_per_student
                 else [q.variants[v].label for q, v in zip(quiz.questions, run.variant_choice)],
@@ -1187,6 +1204,11 @@ class QuizRunManager:
             if question in participant.answers:
                 raise QuizRunError("ALREADY_ANSWERED", 409, "Ответ на этот вопрос уже принят")
             self._close_away(run, participant, received)
+            if run.answer_closed(participant, question):
+                self._log_answer(run, participant, question, given, received, accepted=False)
+                run.bump()
+                raise QuizRunError("AWAY_CLOSED", 403,
+                                   "Ответ закрыт: во время вопроса вы уходили со страницы")
             participant.answers[question] = stored
             started = run.deadline - run.seconds_for(question)
             participant.answer_seconds[question] = max(0.0, received - started)
@@ -1209,7 +1231,10 @@ class QuizRunManager:
             if participant is None:
                 raise QuizRunError("NOT_JOINED", 409, "Сначала подключитесь к квизу")
             if not away:
+                was_closed = run.answer_closed(participant, run.question_index)
                 self._close_away(run, participant, now)
+                if not was_closed and run.answer_closed(participant, run.question_index):
+                    run.bump()
                 return
             i = run.question_index
             if (run.state == QUESTION and participant.away_open is None and i not in participant.answers

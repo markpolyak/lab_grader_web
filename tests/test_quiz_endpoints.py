@@ -1674,6 +1674,54 @@ class TestAway:
         assert "away" not in json.dumps(run.student_snapshot("alice", clock.now))
         assert "away" not in json.dumps(run.projector_snapshot(clock.now))
 
+    async def test_away_close_closes_the_question(self, manager, clock, tmp_path):
+        run = await manager.open("os", {}, "lecture-5", make_quiz(), away_close=True)
+        for login in ("alice", "Bob", "carol"):
+            await manager.join(run, login)
+        assert run.student_snapshot("alice", clock.now)["focus_rule"] is True
+        await manager.start(run)
+        right = run.variant(0).correct
+        # Short trips add up: 1.5 + 1.6 s >= 3 s closes the question
+        for seconds in (1.5, 1.6):
+            await manager.focus(run, "Bob", True)
+            clock.now += seconds
+            await manager.focus(run, "Bob", False)
+        version = run.version
+        assert run.student_snapshot("Bob", clock.now)["closed"] is True
+        with pytest.raises(QuizRunError) as e:
+            await manager.answer(run, "Bob", 0, right)
+        assert e.value.code == "AWAY_CLOSED" and run.version > version
+        # Under the threshold - the answer counts
+        await manager.focus(run, "alice", True)
+        clock.now += 2.5
+        await manager.focus(run, "alice", False)
+        assert "closed" not in run.student_snapshot("alice", clock.now)
+        assert await manager.answer(run, "alice", 0, right) is True
+        # Still away when answering (the return was not received): counted up to the answer
+        await manager.focus(run, "carol", True)
+        clock.now += 4
+        with pytest.raises(QuizRunError):
+            await manager.answer(run, "carol", 0, right)
+        # The next question is open again
+        await manager.reveal_if_due(run, 0, force=True)
+        await manager.next(run)
+        assert "closed" not in run.student_snapshot("Bob", clock.now)
+        assert await manager.answer(run, "Bob", 1, run.variant(1).correct) is True
+        await manager.finish(run)
+        await settle()
+        from grading.quiz_results import find_run_log, load_run, results_csv
+        past = load_run(find_run_log(str(tmp_path / "logs"), run.run_id)[1])
+        assert past.away_close and past.answer_closed(past.participants["bob"], 0)
+        assert "закрыт: уход" in results_csv(past)
+
+    async def test_without_away_close_nothing_closes(self, manager, run, clock):
+        await manager.start(run)
+        await manager.focus(run, "Bob", True)
+        clock.now += 10
+        await manager.focus(run, "Bob", False)
+        assert run.student_snapshot("Bob", clock.now)["focus_rule"] is False
+        assert await manager.answer(run, "Bob", 0, run.variant(0).correct) is True
+
     async def test_absence_closed_by_the_deadline(self, manager, run, clock):
         await manager.start(run)
         clock.now += 15

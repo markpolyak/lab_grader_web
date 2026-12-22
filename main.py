@@ -3328,6 +3328,9 @@ class OpenRunRequest(BaseModel):
     in_room: bool = False
     # Leaderboard after each question and at the end, places on the phones
     leaderboard: bool = True
+    # Close a question's answer once the student has been away from the page
+    # for AWAY_CLOSE_SECONDS in total during it
+    away_close: bool = False
 
 
 def _run_link(request: Request, run) -> str:
@@ -3355,6 +3358,7 @@ async def admin_open_quiz_run(
         run = await QUIZ_RUNS.open(
             course_id, course_info, quiz_id, quiz,
             in_room=bool(body and body.in_room), leaderboard=body.leaderboard if body else True,
+            away_close=bool(body and body.away_close),
         )
     except QuizRunError as e:
         return _quiz_error(e)
@@ -3362,7 +3366,7 @@ async def admin_open_quiz_run(
         logger.exception(f"Quiz run for {course_id}/{quiz_id}: reading the roster failed")
         raise HTTPException(status_code=502, detail="Не удалось прочитать состав курса из Google-таблицы")
     logger.info(f"Quiz run {run.run_id} ({course_id}/{quiz_id}) opened by '{admin.login}', code {run.code}")
-    return {**run.summary(), "in_room": run.in_room, "link": _run_link(request, run)}
+    return {**run.summary(), "in_room": run.in_room, "away_close": run.away_close, "link": _run_link(request, run)}
 
 
 def _require_run(run_id: str, admin: AdminIdentity):

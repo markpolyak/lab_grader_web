@@ -211,6 +211,11 @@ Live multiple-choice quiz at the end of a lecture, scores written to the course 
   `variants-per-student`): the student snapshot has no question text (options still shuffled per
   student), the projector shows options only at reveal; joining closes after question 1 (the QR
   link is the plain `/q/{code}`). Already joined students reconnect at any time.
+- **Close the answer on leaving the page** (`away_close`, per run at opening, logged in `open`):
+  `QuizRun.answer_closed` - the student's away time during the question (`Participant.away_seconds`,
+  closed absences) reached `AWAY_CLOSE_SECONDS` (3, a sum: short trips add up); `answer` closes an
+  open absence first, then refuses with `AWAY_CLOSED`. Derived from the `away` events, nothing new
+  to replay. The phone gets `focus_rule` and `closed` (field names avoid "away").
 - **Question kinds** (`docs/QUIZ_QUESTION_TYPES_PLAN.md`): single/multiple choice, number, text -
   decided by the answer list, not by words (`grading/quiz.py:_build_variant`); all variants of a
   question share a kind. `check_answer` validates the request field for the kind, `Variant.credit`
