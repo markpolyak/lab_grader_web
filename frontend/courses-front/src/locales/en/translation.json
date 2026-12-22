@@ -346,7 +346,9 @@
     "precisionTolerance": "A number; allowed error ± {{tolerance}}",
     "numberPlaceholder": "Number",
     "textPlaceholder": "Answer",
-    "yourValues": "Your values:"
+    "yourValues": "Your values:",
+    "pickedUnsent": "Ticked: {{count}} - press “Answer”",
+    "submitNow": "Press “Answer” or your answer will not count"
   },
   "quizAdmin": {
     "title": "Quizzes",

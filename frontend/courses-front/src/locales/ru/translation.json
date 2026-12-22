@@ -346,7 +346,9 @@
     "precisionTolerance": "Число; допустимая погрешность ± {{tolerance}}",
     "numberPlaceholder": "Число",
     "textPlaceholder": "Ответ",
-    "yourValues": "Ваши значения:"
+    "yourValues": "Ваши значения:",
+    "pickedUnsent": "Отмечено: {{count}} - нажмите «Ответить»",
+    "submitNow": "Нажмите «Ответить», иначе ответ не засчитается"
   },
   "quizAdmin": {
     "title": "Квизы",

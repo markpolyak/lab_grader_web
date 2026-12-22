@@ -147,7 +147,8 @@ export const PrimaryButton = styled.button`
   padding: 14px;
   border-radius: 10px;
   border: none;
-  background: #24292f;
+  /* $attention: something is picked or typed but not sent yet */
+  background: ${(p) => (p.$attention ? "#1f6feb" : "#24292f")};
   color: #fff;
   font-size: 17px;
   cursor: pointer;

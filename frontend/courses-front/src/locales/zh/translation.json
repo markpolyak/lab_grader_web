@@ -349,7 +349,9 @@
     "precisionTolerance": "数字；允许误差 ± {{tolerance}}",
     "numberPlaceholder": "数字",
     "textPlaceholder": "答案",
-    "yourValues": "你的数值："
+    "yourValues": "你的数值：",
+    "pickedUnsent": "已选 {{count}} 项 - 请点击“提交”",
+    "submitNow": "请点击“提交”，否则答案不计分"
   },
   "quizAdmin": {
     "title": "测验",

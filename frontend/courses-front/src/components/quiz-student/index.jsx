@@ -25,6 +25,9 @@ const API = "/api/v1/quiz";
 const errorKey = (code) => `quiz.errors.${code}`;
 
 const isChoice = (kind) => !kind || kind === "single" || kind === "multiple";
+// Taps this soon after a question appears are ignored: a tap meant for the
+// previous screen would otherwise land on the new question's buttons.
+const TAP_GUARD_MS = 500;
 
 export const QuizStudent = () => {
   const { code } = useParams();
@@ -121,6 +124,11 @@ export const QuizStudent = () => {
   // another tab) and coming back - for the teacher's results only.
   const openQuestionRef = useRef(false);
   openQuestionRef.current = !!(snapshot && snapshot.state === "question" && snapshot.answer == null);
+  // When the current question appeared on this screen (TAP_GUARD_MS)
+  const shownRef = useRef({ key: null, at: 0 });
+  const questionKey = snapshot && snapshot.state === "question" ? snapshot.question : null;
+  if (shownRef.current.key !== questionKey) shownRef.current = { key: questionKey, at: Date.now() };
+  const tooEarly = () => Date.now() - shownRef.current.at < TAP_GUARD_MS;
   useEffect(() => {
     if (!joined) return undefined;
     let away = false;
@@ -279,6 +287,10 @@ export const QuizStudent = () => {
   const open = s.state === "question" && answered === null;
   const correctList = Array.isArray(s.correct) ? s.correct : [s.correct];
   const mineList = Array.isArray(answered) ? answered : answered === null ? [] : [answered];
+  // Picked or typed but "Ответить" not pressed yet - it is not an answer until then
+  const unsent = open && kind !== "single" && (kind === "multiple" ? current.picked.length > 0 : !!current.typed.trim());
+  const lastSeconds = unsent && remaining > 0 && remaining <= 5000;
+  const submitReminder = lastSeconds && <Hint $error style={{ fontWeight: 700, fontSize: 16 }}>{t("quiz.submitNow")}</Hint>;
 
   const precisionHint = () => {
     if (!s.precision) return null;
@@ -336,6 +348,7 @@ export const QuizStudent = () => {
                     $correct={isCorrect}
                     $wrong={s.state === "reveal" && isMine && !isCorrect}
                     onClick={() => {
+                      if (tooEarly()) return;
                       if (kind !== "multiple") {
                         answer({ option: option.id });
                         return;
@@ -352,16 +365,24 @@ export const QuizStudent = () => {
                 );
               })}
             {kind === "multiple" && open && (
-              <PrimaryButton disabled={current.picked.length === 0 || pending} onClick={() => answer({ options: current.picked })}>
-                {t("quiz.submit")}
-              </PrimaryButton>
+              <>
+                {unsent && !lastSeconds && <Hint>{t("quiz.pickedUnsent", { count: current.picked.length })}</Hint>}
+                {submitReminder}
+                <PrimaryButton
+                  $attention={unsent}
+                  disabled={current.picked.length === 0 || pending}
+                  onClick={() => !tooEarly() && answer({ options: current.picked })}
+                >
+                  {t("quiz.submit")}
+                </PrimaryButton>
+              </>
             )}
             {!isChoice(kind) && (
               <form
                 style={{ display: "flex", flexDirection: "column", gap: 10 }}
                 onSubmit={(e) => {
                   e.preventDefault();
-                  if (open && current.typed.trim()) answer({ value: current.typed });
+                  if (open && current.typed.trim() && !tooEarly()) answer({ value: current.typed });
                 }}
               >
                 {precisionHint() && open && <Hint>{precisionHint()}</Hint>}
@@ -379,8 +400,9 @@ export const QuizStudent = () => {
                   $wrong={s.state === "reveal" && answered !== null && !s.answered_correctly}
                   onChange={(e) => updateDraft({ typed: e.target.value })}
                 />
+                {submitReminder}
                 {open && (
-                  <PrimaryButton type="submit" disabled={!current.typed.trim() || pending}>
+                  <PrimaryButton type="submit" $attention={unsent} disabled={!current.typed.trim() || pending}>
                     {t("quiz.submit")}
                   </PrimaryButton>
                 )}
