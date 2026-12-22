@@ -348,7 +348,8 @@
     "precisionInteger": "整数",
     "precisionTolerance": "数字；允许误差 ± {{tolerance}}",
     "numberPlaceholder": "数字",
-    "textPlaceholder": "答案"
+    "textPlaceholder": "答案",
+    "yourValues": "你的数值："
   },
   "quizAdmin": {
     "title": "测验",
@@ -418,7 +419,9 @@
       "correctAnswer": "正确答案：{{answer}}",
       "wrongNumbers": "常见错误答案：{{list}}",
       "poolHint": "答案选项在手机上，每位学生各不相同",
-      "poolCorrect": "正确答案："
+      "poolCorrect": "正确答案：",
+      "tableHint": "每位学生的数值不同 - 见手机",
+      "tableAnswers": "正确答案在手机上，每人不同"
     },
     "variantsPerStudentMark": "考试：每题最多 {{count}} 个变体",
     "variantsPerStudentNoVariants": "考试，但每题只有一个变体——所有人相同",
@@ -449,7 +452,8 @@
       "unfinished": "未结束"
     },
     "runParticipants": "参与者：{{count}}",
-    "poolShow": "每位学生有自己的选项组：正确 {{right}} 个，错误 {{wrong}} 个"
+    "poolShow": "每位学生有自己的选项组：正确 {{right}} 个，错误 {{wrong}} 个",
+    "tableAnswer": "答案"
   },
   "scoreImport": {
     "title": "从文件导入分数",

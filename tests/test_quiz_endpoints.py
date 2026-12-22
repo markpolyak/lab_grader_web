@@ -1825,3 +1825,65 @@ async def test_answer_pool_run(manager, clock, tmp_path, recorder):
     past = load_run(find_run_log(str(tmp_path / "logs"), run.run_id)[1])
     assert past.option_order("Bob", 0) == run.option_order("Bob", 0)
     assert past.participants["alice"].credit == {0: 1.0}
+
+
+VALUES_TABLE_BANK = """# Т
+### Вопрос 1 — номер страницы, 60 с
+Страница {размер} КиБ, адрес {адрес}. Номер?
+
+**Значения:**
+| размер | адрес | ответ |
+|---|---|---|
+| 4 | 0x1000 | 1 |
+| 4 | 0x2000 | 2 |
+| 4 | 0x3000 | 3 |
+"""
+
+
+@pytest.mark.anyio
+async def test_values_table_run(manager, clock, tmp_path, recorder):
+    recorder.roster = roster_of("alice", "Bob", "carol", "dave")
+    quiz = parse_quiz(VALUES_TABLE_BANK, {"short-name": "К9", "max-points": 1, "seconds-per-question": 20})
+    run = await manager.open("os", {}, "k9", quiz, in_room=True)
+    for login in ("alice", "Bob", "carol", "dave"):
+        await manager.join(run, login)
+    await manager.start(run)
+    rows = {}
+    for login in ("alice", "Bob", "carol", "dave"):
+        snap = run.student_snapshot(login, clock.now)
+        assert "text" not in snap and snap["kind"] == "number" and "correct" not in snap
+        assert snap["values"][0]["name"] == "размер"
+        rows[login] = snap["values"][1]["value"]
+    assert len({rows["alice"], rows["Bob"], rows["carol"]}) == 3   # no repeats while rows last
+    assert rows["dave"] == rows["alice"]                             # the 4th wraps around
+    projector = run.projector_snapshot(clock.now)
+    assert projector["table"] is True and projector["text"] == "Страница [размер] КиБ, адрес [адрес]. Номер?"
+
+    alice_answer = rows["alice"][2]   # 0x2000 -> 2
+    assert await manager.answer(run, "alice", 0, value=alice_answer) is True
+    bob_wrong = "3" if rows["Bob"] != "0x3000" else "1"
+    assert await manager.answer(run, "Bob", 0, value=bob_wrong) is False
+
+    await manager.reveal_if_due(run, 0, force=True)
+    assert run.student_snapshot("alice", clock.now)["correct"] == alice_answer
+    projector = run.projector_snapshot(clock.now)
+    assert projector["right"] == 1 and "correct" not in projector and "wrong_numbers" not in projector
+
+    await manager.finish(run)
+    await settle()
+    from grading.quiz_results import find_run_log, load_run
+    past = load_run(find_run_log(str(tmp_path / "logs"), run.run_id)[1])
+    assert past.student_variant(0, "carol").values == run.student_variant(0, "carol").values
+    assert past.participants["alice"].credit == {0: 1.0}
+
+
+@pytest.mark.anyio
+async def test_values_table_outside_room(manager, clock, recorder):
+    recorder.roster = roster_of("alice")
+    quiz = parse_quiz(VALUES_TABLE_BANK, {"short-name": "К9", "max-points": 1, "seconds-per-question": 20})
+    run = await manager.open("os", {}, "k9", quiz)
+    await manager.start(run)
+    assert "values" not in run.student_snapshot("alice", clock.now)   # not joined: no row
+    await manager.join(run, "alice")
+    snap = run.student_snapshot("alice", clock.now)
+    assert snap["text"].startswith("Страница 4 КиБ, адрес 0x") and snap["precision"] == {"decimals": 0}

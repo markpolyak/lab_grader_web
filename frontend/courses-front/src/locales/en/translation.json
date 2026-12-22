@@ -345,7 +345,8 @@
     "precisionInteger": "A whole number",
     "precisionTolerance": "A number; allowed error ± {{tolerance}}",
     "numberPlaceholder": "Number",
-    "textPlaceholder": "Answer"
+    "textPlaceholder": "Answer",
+    "yourValues": "Your values:"
   },
   "quizAdmin": {
     "title": "Quizzes",
@@ -415,7 +416,9 @@
       "correctAnswer": "Correct answer: {{answer}}",
       "wrongNumbers": "Frequent wrong answers: {{list}}",
       "poolHint": "The answers are on the phones, each student has their own set",
-      "poolCorrect": "Correct answers:"
+      "poolCorrect": "Correct answers:",
+      "tableHint": "Each student has their own values - on the phones",
+      "tableAnswers": "Correct answers are on the phones, each student has their own"
     },
     "variantsPerStudentMark": "test: up to {{count}} variants per question",
     "variantsPerStudentNoVariants": "test, but every question has one variant - all the same",
@@ -446,7 +449,8 @@
       "unfinished": "not finished"
     },
     "runParticipants": "participants: {{count}}",
-    "poolShow": "each student gets their own set: {{right}} correct, {{wrong}} wrong"
+    "poolShow": "each student gets their own set: {{right}} correct, {{wrong}} wrong",
+    "tableAnswer": "answer"
   },
   "scoreImport": {
     "title": "Scores from a file",

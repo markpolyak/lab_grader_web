@@ -289,3 +289,65 @@ class TestAnswerPool:
         """Without the labelled lists nothing changes: several ✓ is multiple choice."""
         question = one(MULTI)
         assert question.kind == MULTIPLE and question.variants[0].show is None
+
+
+def table_bank(rows=None, header="| размер | адрес | ответ |", text="Страница {размер} КиБ, адрес {адрес}. Номер?"):
+    rows = rows if rows is not None else ["| 4 | 0x3A7F | 3 |", "| 4 | 0x5123 | 5 |", "| 8 | 0x5123 | 2,5 ± 0.1 |"]
+    return "\n".join([
+        "### Вопрос 1 — таблица, 60 с",
+        f"**Вариант А:** {text}",
+        "",
+        "**Значения:**",
+        "",
+        header,
+        "|---|---|---|",
+        *rows,
+    ])
+
+
+class TestValuesTable:
+    def test_number_table(self):
+        warnings = []
+        _, questions = parse_question_bank(table_bank(), warnings)
+        variant = questions[0].variants[0]
+        assert variant.kind == NUMBER and variant.names == ("размер", "адрес") and len(variant.rows) == 3
+        assert variant.projector_text() == "Страница [размер] КиБ, адрес [адрес]. Номер?"
+        assert variant.precision() is None
+        row = variant.rows[1]
+        assert row.text == "Страница 4 КиБ, адрес 0x5123. Номер?" and row.values == ("4", "0x5123")
+        assert row.credit("5") == 1.0 and row.credit("3") == 0.0
+        assert variant.rows[2].tolerance == Decimal("0.1") and variant.rows[2].credit("2,58") == 1.0
+        assert variant.rows[2].precision() == {"tolerance": "0.1"}
+        assert warnings and "строк значений 3" in warnings[0]
+        data = variant.to_dict()
+        assert data["names"] == ["размер", "адрес"] and data["rows"][0] == {
+            "values": ["4", "0x3A7F"], "answers": ["3"], "tolerance": "0"}
+
+    def test_text_table_any_column_order(self):
+        bank = table_bank(
+            rows=["| 0x1 | зомби / zombie | 4 |", "| 0x2 | **сирота** | 8 |"],
+            header="| адрес | ответ | размер |",
+        )
+        assert any("последний столбец" in e for e in errors(bank))
+        bank = table_bank(rows=["| 0x1 | 4 | зомби / zombie |", "| 0x2 | 8 | **сирота** |"],
+                          header="| адрес | размер | answer |")
+        variant = one(bank).variants[0]
+        assert variant.kind == TEXT
+        assert variant.rows[0].credit("Zombie") == 1.0 and variant.rows[1].answers == ("сирота",)
+
+    def test_errors(self):
+        assert any("подстановка {адрес} без столбца" in e
+                   for e in errors(table_bank(header="| размер | x | ответ |")))
+        assert any("строк значений 1" in e for e in errors(table_bank(rows=["| 4 | 0x1 | 3 |"])))
+        assert any("пустая ячейка" in e for e in errors(table_bank(rows=["| 4 | | 3 |", "| 4 | 0x1 | 3 |"])))
+        assert any("ячеек" in e for e in errors(table_bank(rows=["| 4 | 3 |", "| 4 | 0x1 | 3 |"])))
+        assert any("допуск" in e for e in errors(table_bank(rows=["| 4 | 0x1 | а ± 1 |", "| 4 | 0x2 | б |"])))
+        with_list = table_bank().replace("**Значения:**", "- 3 ✓\n\n**Значения:**")
+        assert any("вместе со списком" in e for e in errors(with_list))
+        no_column = table_bank(text="Страница {размер} КиБ. Номер?")
+        assert any("столбец «адрес» без подстановки" in e for e in errors(no_column))
+
+    def test_ten_rows_no_warning(self):
+        warnings = []
+        parse_question_bank(table_bank(rows=[f"| 4 | 0x{n}000 | {n} |" for n in range(10)]), warnings)
+        assert warnings == []

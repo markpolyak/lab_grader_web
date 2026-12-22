@@ -347,6 +347,8 @@ class Participant:
     # An absence still going on: (question, since); closed by focus(away=False),
     # the answer or the end of the question
     away_open: tuple[int, float] | None = None
+    # Joining order (0, 1, ...): picks the row of a table of values (§9.2)
+    order: int = 0
 
     @property
     def correct(self) -> set[int]:
@@ -484,6 +486,23 @@ class QuizRun:
     def variant(self, i: int, login: str | None = None):
         return self.quiz.questions[i].variants[self.variant_index(i, login)]
 
+    def student_variant(self, i: int, login: str | None):
+        """
+        What this student is asked: their variant, and for a table of values
+        (§9.2) its row - rows are shuffled per run, the k-th to join gets row
+        k mod n, so nobody shares a row while rows last. None for a table
+        variant and someone who has not joined (no row yet).
+        """
+        variant = self.variant(i, login or "-")
+        if not variant.rows:
+            return variant
+        participant = self.participants.get(login.casefold()) if login else None
+        if participant is None:
+            return None
+        rows = list(range(len(variant.rows)))
+        random.Random(f"{self.run_id}:{i}:rows").shuffle(rows)
+        return variant.rows[rows[participant.order % len(rows)]]
+
     def option_order(self, login: str, i: int) -> list[int]:
         """
         Per-student shuffle, stable across reconnects (§5.3); for an answer
@@ -539,11 +558,14 @@ class QuizRun:
         data["joined"] = participant is not None
         if self.state in (QUESTION, REVEAL):
             i = self.question_index
-            variant = self.variant(i, login or "-")
+            base = self.variant(i, login or "-")
+            variant = self.student_variant(i, login) or base
             order = self.option_order(login or "", i)
             if not self.in_room:
                 # In the room only, the question is on the projector, not on the phone.
-                data["text"] = variant.text
+                data["text"] = variant.text if variant is not base or not base.rows else base.projector_text()
+            if variant.values:
+                data["values"] = [{"name": n, "value": v} for n, v in zip(base.names, variant.values)]
             data["kind"] = variant.kind
             if variant.kind in CHOICE_KINDS:
                 data["options"] = [{"id": o, "text": variant.options[o]} for o in order]
@@ -552,7 +574,7 @@ class QuizRun:
                 data["precision"] = precision
             answer = participant.answers.get(i) if participant else None
             data["answer"] = answer
-            if self.state == REVEAL:
+            if self.state == REVEAL and not (base.rows and variant is base):
                 # The correct answer leaves the server only after the deadline.
                 data["correct"] = variant.correct_answer(order)
                 share = participant.credit.get(i, 0.0) if participant and answer is not None else 0.0
@@ -611,8 +633,11 @@ class QuizRun:
         elif self.state in (QUESTION, REVEAL):
             i = self.question_index
             variant = self.variant(i, "-")
-            data["text"] = variant.text
+            data["text"] = variant.projector_text()
             data["kind"] = variant.kind
+            if variant.rows:
+                # A table of values: everyone has their own values and answer
+                data["table"] = True
             if variant.show is not None:
                 # An answer pool: everyone has their own options - none on the projector
                 data["pool"] = True
@@ -624,9 +649,12 @@ class QuizRun:
                 ]
             data["answered"] = sum(1 for p in self.participants.values() if i in p.answers)
             if self.state == REVEAL:
-                data["correct"] = variant.correct_answer()
                 answered = [p for p in self.participants.values() if i in p.answers]
-                if variant.show is not None:
+                if not variant.rows:
+                    data["correct"] = variant.correct_answer()
+                if variant.rows:
+                    data["right"] = sum(1 for p in answered if p.credit.get(i, 0.0) >= 1)
+                elif variant.show is not None:
                     data["correct_texts"] = [variant.options[o] for o in variant.correct_options]
                     data["right"] = sum(1 for p in answered if p.credit.get(i, 0.0) >= 1)
                 elif variant.kind in CHOICE_KINDS:
@@ -724,7 +752,8 @@ def replay_events(events: list[dict], log: RunLog) -> QuizRun:
             run.roster.entries[entry.login.casefold()] = entry
             run.participants.setdefault(
                 entry.login.casefold(),
-                Participant(entry=entry, joined_at=e["ts"], hidden=bool(e.get("hidden"))),
+                Participant(entry=entry, joined_at=e["ts"], hidden=bool(e.get("hidden")),
+                            order=len(run.participants)),
             )
         elif kind == "visibility":
             participant = run.participants.get(e["login"].casefold())
@@ -1102,7 +1131,8 @@ class QuizRunManager:
             participant = run.participants.get(key)
             if participant is None:
                 self._check_join_allowed(run)
-                participant = Participant(entry=entry, joined_at=self.clock(), hidden=hidden)
+                participant = Participant(entry=entry, joined_at=self.clock(), hidden=hidden,
+                                          order=len(run.participants))
                 run.participants[key] = participant
                 run.log.write("join", login=entry.login, group=entry.group, row=entry.row, name=entry.name,
                               hidden=hidden)
@@ -1145,7 +1175,7 @@ class QuizRunManager:
                 raise QuizRunError("TOO_LATE", 410, "Время на ответ вышло")
             if run.state != QUESTION or question != run.question_index:
                 raise QuizRunError("WRONG_QUESTION", 400, "Этот вопрос сейчас не задан")
-            variant = run.variant(question, participant.entry.login)
+            variant = run.student_variant(question, participant.entry.login)
             shown = run.option_order(participant.entry.login, question) if variant.show is not None else None
             try:
                 stored = check_answer(variant, option=option, options=options, value=value, shown=shown)

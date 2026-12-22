@@ -222,7 +222,10 @@ Live multiple-choice quiz at the end of a lecture, scores written to the course 
   (`QuizRun.variant_index`), a shared run K different ones (`choose_variants`).
   An answer pool (`**Правильные:**`/`**Неправильные:**` lists, `Variant.show`): each student sees
   their own set (`Variant.pick_shown`, seeded per run/login/question, via `QuizRun.option_order`);
-  `check_answer(shown=...)` rejects ids outside it. Non-blocking problems go to `Quiz.warnings`.
+  `check_answer(shown=...)` rejects ids outside it. A table of values (`**Значения:**` + a markdown
+  table, `Variant.names/rows`, each row a number/text `Variant` with the values substituted):
+  `QuizRun.student_variant` gives the k-th student to join (`Participant.order`) row `k mod n` of
+  the rows shuffled per run; answers are checked against that row. Non-blocking problems go to `Quiz.warnings`.
 - **Pacing**: `reveal-seconds` (default 10, 0 = manual) - after reveal an `advance_task` moves to
   the next question / finish at `next_at` (`next_in_ms` in snapshots); `end_question` reveals
   early, `hold` cancels the auto-advance. Both timers are cancelled on any state change and re-armed

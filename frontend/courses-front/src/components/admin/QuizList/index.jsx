@@ -443,6 +443,30 @@ export const QuizList = () => {
                         })}
                       </ol>
                     )}
+                    {variant.names && variant.rows && (
+                      <table style={{ borderCollapse: "collapse", margin: "4px 0" }}>
+                        <thead>
+                          <tr>
+                            {[...variant.names, t("quizAdmin.tableAnswer")].map((name, k) => (
+                              <th key={k} style={{ border: "1px solid #ccc", padding: "2px 8px" }}>{name}</th>
+                            ))}
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {variant.rows.map((row, ri) => (
+                            <tr key={ri}>
+                              {row.values.map((value, k) => (
+                                <td key={k} style={{ border: "1px solid #ccc", padding: "2px 8px" }}>{value}</td>
+                              ))}
+                              <td style={{ border: "1px solid #ccc", padding: "2px 8px", fontWeight: 700 }}>
+                                {row.answers.join(" / ")}
+                                {row.tolerance && row.tolerance !== "0" && ` ± ${row.tolerance}`}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    )}
                     {variant.answers && (
                       <div>
                         {t("quizAdmin.accepted")}: <strong>{variant.answers.join(" · ")}</strong>

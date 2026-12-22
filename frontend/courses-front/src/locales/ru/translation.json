@@ -345,7 +345,8 @@
     "precisionInteger": "Целое число",
     "precisionTolerance": "Число; допустимая погрешность ± {{tolerance}}",
     "numberPlaceholder": "Число",
-    "textPlaceholder": "Ответ"
+    "textPlaceholder": "Ответ",
+    "yourValues": "Ваши значения:"
   },
   "quizAdmin": {
     "title": "Квизы",
@@ -415,7 +416,9 @@
       "correctAnswer": "Правильный ответ: {{answer}}",
       "wrongNumbers": "Частые неверные ответы: {{list}}",
       "poolHint": "Варианты ответа - на телефонах, у каждого свой набор",
-      "poolCorrect": "Правильные ответы:"
+      "poolCorrect": "Правильные ответы:",
+      "tableHint": "Значения у каждого свои - на телефонах",
+      "tableAnswers": "Правильные ответы - на телефонах, у каждого свой"
     },
     "variantsPerStudentMark": "контрольная: до {{count}} вариантов у вопроса",
     "variantsPerStudentNoVariants": "контрольная, но у вопросов по одному варианту - всем одинаковые",
@@ -446,7 +449,8 @@
       "unfinished": "не завершён"
     },
     "runParticipants": "участников: {{count}}",
-    "poolShow": "у каждого студента свой набор: правильных {{right}}, неправильных {{wrong}}"
+    "poolShow": "у каждого студента свой набор: правильных {{right}}, неправильных {{wrong}}",
+    "tableAnswer": "ответ"
   },
   "scoreImport": {
     "title": "Баллы из файла",

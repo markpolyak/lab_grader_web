@@ -73,6 +73,14 @@ _POOL_LABEL_RE = re.compile(
 _POOL_SECTIONS = {"правильные": "correct", "correct": "correct", "неправильные": "wrong", "wrong": "wrong"}
 _POOL_TITLES = {"correct": "Правильные", "wrong": "Неправильные"}
 POOL_SHOW_DEFAULT = (1, 3)
+# A table of values (§9.2): `**Значения:**`, then a markdown table
+_TABLE_LABEL_RE = re.compile(r"^\*\*\s*(значения|values)\s*:?\s*\*\*\s*:?\s*$", re.IGNORECASE)
+_TABLE_ROW_RE = re.compile(r"^\s*\|")
+_TABLE_SEPARATOR_RE = re.compile(r"^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?\s*$")
+_PLACEHOLDER_RE = re.compile(r"\{([^\W\d][\w-]*)\}")
+_TABLE_ANSWER_NAMES = ("ответ", "answer")
+TABLE_ROWS_MIN = 2
+TABLE_ROWS_RECOMMENDED = 10
 
 
 class QuizFormatError(ValueError):
@@ -103,6 +111,13 @@ class Variant:
     # are the correct items then the wrong ones; `correct_options` - the
     # correct ones; `correct` is -1 (which one a student sees depends on them).
     show: tuple[int, int] | None = None
+    # A table of values (§9.2): the substitution names (column order) and one
+    # Variant per row - its text with the values in, its own answer. The
+    # variant itself keeps the text with `{name}` and no answer of its own.
+    names: tuple[str, ...] = ()
+    rows: tuple["Variant", ...] = ()
+    # A row: the values of `names`, in that order
+    values: tuple[str, ...] = ()
 
     def pick_shown(self, seed: str) -> list[int]:
         """The option ids one student sees (unordered): `show` correct and wrong ones from the pool."""
@@ -120,11 +135,17 @@ class Variant:
 
     def precision(self) -> dict | None:
         """What the phone may say about the expected number - never the number itself."""
-        if self.kind != NUMBER:
+        if self.kind != NUMBER or self.rows:
             return None
         if self.tolerance is not None and self.tolerance != _default_tolerance(self.decimals):
             return {"tolerance": format(self.tolerance.normalize(), "f")}
         return {"decimals": self.decimals}
+
+    def projector_text(self) -> str:
+        """A table variant on the projector: `[name]` instead of each value."""
+        if not self.rows:
+            return self.text
+        return _PLACEHOLDER_RE.sub(lambda m: f"[{m.group(1)}]" if m.group(1) in self.names else m.group(0), self.text)
 
     def correct_answer(self, shown=None):
         """
@@ -138,7 +159,7 @@ class Variant:
             return self.correct if self.show is None else list(self.correct_options)
         if self.kind == MULTIPLE:
             return list(self.correct_options)
-        return self.answers[0]
+        return self.answers[0] if self.answers else None
 
     def credit(self, answer) -> float:
         """
@@ -165,6 +186,13 @@ class Variant:
         data = {"label": self.label, "text": self.text, "options": list(self.options), "kind": self.kind}
         if self.show is not None:
             data["show"] = list(self.show)
+        if self.rows:
+            data["names"] = list(self.names)
+            if with_answer:
+                data["rows"] = [{"values": list(r.values), "answers": list(r.answers),
+                                 **({"tolerance": format(r.tolerance.normalize(), "f")} if r.kind == NUMBER else {})}
+                                for r in self.rows]
+            return data
         if with_answer:
             data["correct"] = self.correct
             if self.kind == MULTIPLE or self.show is not None:
@@ -569,6 +597,12 @@ def _parse_question(heading: str, lines: list[tuple[str, bool]], errors: list[st
     chunks: list[tuple[str | None, list[tuple[str, bool]]]] = []
     current: tuple[str | None, list[tuple[str, bool]]] | None = None
     for line, in_code in rest:
+        if not in_code and _TABLE_LABEL_RE.match(line.strip()):
+            if current is None:
+                current = (None, [])
+                chunks.append(current)
+            current[1].append((None, ("values", None)))
+            continue
         pool = None if in_code else _POOL_LABEL_RE.match(line.strip())
         if pool:
             if current is None:
@@ -600,7 +634,17 @@ def _parse_question(heading: str, lines: list[tuple[str, bool]], errors: list[st
         options: list[str] = []
         sections: dict[str, tuple[int | None, list[str]]] = {}
         section = None
+        table: list[str] | None = None
         for line, in_code in variant_lines:
+            if line is None and in_code[0] == "values":
+                if table is not None:
+                    errors.append(f"{where}: таблица «Значения» повторяется")
+                table = []
+                section = None
+                continue
+            if table is not None and not in_code and _TABLE_ROW_RE.match(line):
+                table.append(line)
+                continue
             if line is None:
                 section, count = in_code
                 if section in sections:
@@ -611,7 +655,7 @@ def _parse_question(heading: str, lines: list[tuple[str, bool]], errors: list[st
             if option:
                 (sections[section][1] if section else options).append(option.group(1).strip())
                 continue
-            if options or sections:
+            if options or sections or table is not None:
                 # After the list: blank lines and stray notes are not part of the question.
                 continue
             text_lines.append(line)
@@ -622,7 +666,9 @@ def _parse_question(heading: str, lines: list[tuple[str, bool]], errors: list[st
 
         if not text.strip():
             errors.append(f"{where}: пустой текст вопроса")
-        if sections:
+        if table is not None:
+            variant = _build_table_variant(where, variant_label, text, options, sections, table, errors, warnings)
+        elif sections:
             variant = _build_pool_variant(where, variant_label, text, options, sections, errors, warnings)
         else:
             variant = _build_variant(where, variant_label, text, options, marked, errors)
@@ -693,6 +739,100 @@ def _build_pool_variant(where, label, text, options, sections, errors, warnings)
         label=label, text=text, options=tuple(right + wrong), correct=-1,
         kind=SINGLE if k == 1 else MULTIPLE, correct_options=tuple(range(len(right))), show=(k, m),
     )
+
+
+def _table_cells(line: str) -> list[str]:
+    line = line.strip()
+    if line.startswith("|"):
+        line = line[1:]
+    if line.endswith("|") and not line.endswith("\\|"):
+        line = line[:-1]
+    return [c.strip().replace("\\|", "|") for c in re.split(r"(?<!\\)\|", line)]
+
+
+def _build_table_variant(where, label, text, options, sections, table, errors, warnings) -> Variant | None:
+    """A table of values (§9.2): `{name}` in the text, one row of values and its answer per student."""
+    before = len(errors)
+    if options or sections:
+        errors.append(f"{where}: таблица значений вместе со списком ответов")
+    lines = [line for line in table if not _TABLE_SEPARATOR_RE.match(line)]
+    if not lines:
+        errors.append(f"{where}: в таблице «Значения» нет строк")
+        return None
+    header = _table_cells(lines[0])
+    if not header or header[-1].casefold() not in _TABLE_ANSWER_NAMES:
+        errors.append(f"{where}: последний столбец таблицы «Значения» - «ответ»")
+        return None
+    names = header[:-1]
+    for name in names:
+        if not name:
+            errors.append(f"{where}: пустое имя столбца в таблице «Значения»")
+        elif names.count(name) > 1:
+            errors.append(f"{where}: столбец «{name}» повторяется")
+            break
+    used = []
+    for m in _PLACEHOLDER_RE.finditer(text):
+        if m.group(1) not in used:
+            used.append(m.group(1))
+    for name in used:
+        if name not in names:
+            errors.append(f"{where}: подстановка {{{name}}} без столбца в таблице")
+    for name in names:
+        if name and name not in used:
+            errors.append(f"{where}: столбец «{name}» без подстановки {{{name}}} в тексте")
+    rows_cells = [_table_cells(line) for line in lines[1:]]
+    if len(rows_cells) < TABLE_ROWS_MIN:
+        errors.append(f"{where}: строк значений {len(rows_cells)} (нужно от {TABLE_ROWS_MIN})")
+    parsed = []
+    for n, cells in enumerate(rows_cells, start=1):
+        if len(cells) != len(header):
+            errors.append(f"{where}: в строке {n} таблицы {len(cells)} ячеек, в заголовке {len(header)}")
+            continue
+        if any(not c for c in cells):
+            errors.append(f"{where}: пустая ячейка в строке {n} таблицы")
+            continue
+        answer_cell = cells[-1]
+        tolerance_text = None
+        match = re.match(r"^(.*?)\s*(?:±|\+-|\+/-)\s*(\S+)\s*$", answer_cell)
+        if match:
+            answer_cell, tolerance_text = match.group(1), match.group(2)
+        answers = [_BOLD_RE.sub(lambda m: m.group(1), a).strip() for a in answer_cell.split(" / ")]
+        if any(not a for a in answers):
+            errors.append(f"{where}: пустой ответ в строке {n} таблицы")
+            continue
+        parsed.append((cells[:-1], answers, tolerance_text, n))
+    if len(errors) > before:
+        return None
+    numeric = all(len(a) == 1 and parse_number(a[0]) is not None for _, a, _, _ in parsed)
+    rows = []
+    for values, answers, tolerance_text, n in parsed:
+        row_text = text
+        for name, value in zip(names, values):
+            row_text = row_text.replace("{" + name + "}", value)
+        if not numeric:
+            if tolerance_text is not None:
+                errors.append(f"{where}: допуск ± в строке {n} таблицы, а ответы - текст")
+                continue
+            rows.append(Variant(label=label, text=row_text, options=(), correct=-1, kind=TEXT,
+                                answers=tuple(answers), values=tuple(values)))
+            continue
+        if tolerance_text is not None:
+            tolerance = parse_number(tolerance_text)
+            if tolerance is None or tolerance < 0:
+                errors.append(f"{where}: допуск «{tolerance_text}» в строке {n} таблицы - не число")
+                continue
+        else:
+            tolerance = _default_tolerance(_decimals(answers[0]))
+        rows.append(Variant(label=label, text=row_text, options=(), correct=-1, kind=NUMBER,
+                            answers=tuple(answers), number=parse_number(answers[0]), tolerance=tolerance,
+                            values=tuple(values)))
+    if len(errors) > before:
+        return None
+    if len(rows) < TABLE_ROWS_RECOMMENDED:
+        warnings.append(f"{where}: строк значений {len(rows)} - у соседей значения будут совпадать "
+                        f"(рекомендуется от {TABLE_ROWS_RECOMMENDED})")
+    return Variant(label=label, text=text, options=(), correct=-1, kind=NUMBER if numeric else TEXT,
+                   names=tuple(names), rows=tuple(rows))
 
 
 def _build_variant(where, label, text, options, marked, errors) -> Variant | None:

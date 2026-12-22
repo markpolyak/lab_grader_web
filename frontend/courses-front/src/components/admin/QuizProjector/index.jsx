@@ -289,6 +289,7 @@ export const QuizProjector = () => {
             <QuizMarkdown>{snap.text}</QuizMarkdown>
           </div>
           {snap.pool && snap.state === "question" && <p style={styles.muted}>{t("quizAdmin.projector.poolHint")}</p>}
+          {snap.table && snap.state === "question" && <p style={styles.muted}>{t("quizAdmin.projector.tableHint")}</p>}
           {snap.state === "reveal" && snap.correct_texts && (
             <div style={{ ...styles.option(true), fontSize: 28 }}>
               <div style={{ flex: 1 }}>
@@ -311,7 +312,9 @@ export const QuizProjector = () => {
           )}
           {snap.state === "reveal" && (snap.kind === "number" || snap.kind === "text") && (
             <div style={{ ...styles.option(true), fontSize: 28 }}>
-              <div style={{ flex: 1 }}>{t("quizAdmin.projector.correctAnswer", { answer: snap.correct })}</div>
+              <div style={{ flex: 1 }}>
+                {snap.table ? t("quizAdmin.projector.tableAnswers") : t("quizAdmin.projector.correctAnswer", { answer: snap.correct })}
+              </div>
               <span>{t("quizAdmin.projector.correctOf", { correct: snap.right, answered: snap.answered })}</span>
             </div>
           )}

@@ -313,6 +313,16 @@ export const QuizStudent = () => {
             ) : (
               <Hint>{t("quiz.questionOnScreen")}</Hint>
             )}
+            {s.values && (
+              <QuestionText>
+                <Hint>{t("quiz.yourValues")}</Hint>
+                {s.values.map((v) => (
+                  <div key={v.name} style={{ fontSize: 22 }}>
+                    {v.name} = <strong>{v.value}</strong>
+                  </div>
+                ))}
+              </QuestionText>
+            )}
             {kind === "multiple" && s.state === "question" && answered === null && <Hint>{t("quiz.pickAll")}</Hint>}
             {isChoice(kind) &&
               s.options.map((option) => {
