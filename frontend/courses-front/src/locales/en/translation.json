@@ -350,7 +350,8 @@
     "yourValues": "Your values:",
     "pickedUnsent": "Ticked: {{count}} - press “Answer”",
     "submitNow": "Press “Answer” or your answer will not count",
-    "focusRule": "Stay on this page during a question: switching to another app or tab closes your answer to it. In questions with a number answer you may open a calculator, the answer stays open",
+    "focusRule": "Stay on this page during a question: switching to another app or tab closes your answer to it",
+    "focusRuleCalc": "In questions with a number answer you may open a calculator, the answer stays open",
     "focusRuleNumber": "You may switch to a calculator in this question, the answer stays open. Leaving the page is recorded",
     "closedAway": "You left the page - the answer to this question is closed"
   },

@@ -575,6 +575,9 @@ class QuizRun:
         data["in_room"] = self.in_room
         # The phone warns about the rule (the name avoids "away": no away data on phones)
         data["focus_rule"] = self.away_close
+        if self.away_close and any(q.kind == NUMBER for q in self.quiz.questions):
+            # Number questions stay open under the rule (§10.1 of the types plan)
+            data["number_open"] = True
         participant = self.participants.get(login.casefold()) if login else None
         data["joined"] = participant is not None
         if self.state in (QUESTION, REVEAL):

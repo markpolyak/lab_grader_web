@@ -1571,7 +1571,7 @@ EIGHT_BANK = """# Восемь
 @pytest.mark.anyio
 async def test_eight_and_two_options(manager, clock):
     quiz = parse_quiz(EIGHT_BANK, {"short-name": "К8", "max-points": 2, "seconds-per-question": 20})
-    run = await manager.open("os", {}, "k8", quiz)
+    run = await manager.open("os2", {}, "k8", quiz)
     await manager.join(run, "alice")
     await manager.join(run, "Bob")
     await manager.start(run)
@@ -1612,14 +1612,14 @@ def make_pool_quiz(per_student):
 class TestPools:
     async def test_shared_run_asks_different_questions_of_the_pool(self, manager):
         for _ in range(10):
-            run = await manager.open("os", {}, "k7", make_pool_quiz(False))
+            run = await manager.open("os1", {}, "k7", make_pool_quiz(False))
             assert len(set(run.variant_choice[:3])) == 3
             await manager.cancel(run)
 
     async def test_each_student_gets_own_different_questions(self, manager, recorder, clock):
         logins = [f"s{n}" for n in range(30)]
         recorder.roster = roster_of(*logins, read_at=clock.now)
-        run = await manager.open("os", {}, "k7", make_pool_quiz(True))
+        run = await manager.open("os1", {}, "k7", make_pool_quiz(True))
         sets = set()
         for login in logins:
             picked = [run.variant_index(i, login) for i in range(3)]
@@ -1727,7 +1727,7 @@ class TestAway:
         clock.now += 20
         await manager.focus(run, "alice", False)
         snap = run.student_snapshot("alice", clock.now)
-        assert snap["focus_rule"] is True and "closed" not in snap
+        assert snap["focus_rule"] is True and snap["number_open"] is True and "closed" not in snap
         assert await manager.answer(run, "alice", 1, value="0.667") is True
         alice = run.participants["alice"]
         assert alice.away_count == {1: 1} and alice.away_seconds == {1: 20.0}
@@ -1739,6 +1739,16 @@ class TestAway:
         clock.now += 4
         await manager.focus(run, "alice", False)
         assert run.student_snapshot("alice", clock.now)["closed"] is True
+
+    async def test_number_open_only_with_number_questions(self, manager):
+        # The lobby mentions the calculator only when the quiz has a number question
+        typed = await manager.open("os1", {}, "k7", make_typed_quiz(), away_close=True)
+        assert typed.student_snapshot(None, 0)["number_open"] is True
+        plain = await manager.open("os2", {}, "k8", make_quiz(), away_close=True)
+        snap = plain.student_snapshot(None, 0)
+        assert snap["focus_rule"] is True and "number_open" not in snap
+        off = await manager.open("os3", {}, "k9", make_typed_quiz())
+        assert "number_open" not in off.student_snapshot(None, 0)
 
     async def test_without_away_close_nothing_closes(self, manager, run, clock):
         await manager.start(run)
@@ -1863,7 +1873,7 @@ ANSWER_POOL_BANK = """# Пул ответов
 @pytest.mark.anyio
 async def test_answer_pool_run(manager, clock, tmp_path, recorder):
     quiz = parse_quiz(ANSWER_POOL_BANK, {"short-name": "К9", "max-points": 1, "seconds-per-question": 20})
-    run = await manager.open("os", {}, "k9", quiz)
+    run = await manager.open("os3", {}, "k9", quiz)
     for login in ("alice", "Bob", "carol"):
         await manager.join(run, login)
     await manager.start(run)
@@ -1922,7 +1932,7 @@ VALUES_TABLE_BANK = """# Т
 async def test_values_table_run(manager, clock, tmp_path, recorder):
     recorder.roster = roster_of("alice", "Bob", "carol", "dave")
     quiz = parse_quiz(VALUES_TABLE_BANK, {"short-name": "К9", "max-points": 1, "seconds-per-question": 20})
-    run = await manager.open("os", {}, "k9", quiz, in_room=True)
+    run = await manager.open("os3", {}, "k9", quiz, in_room=True)
     for login in ("alice", "Bob", "carol", "dave"):
         await manager.join(run, login)
     await manager.start(run)
@@ -1959,7 +1969,7 @@ async def test_values_table_run(manager, clock, tmp_path, recorder):
 async def test_values_table_outside_room(manager, clock, recorder):
     recorder.roster = roster_of("alice")
     quiz = parse_quiz(VALUES_TABLE_BANK, {"short-name": "К9", "max-points": 1, "seconds-per-question": 20})
-    run = await manager.open("os", {}, "k9", quiz)
+    run = await manager.open("os3", {}, "k9", quiz)
     await manager.start(run)
     assert "values" not in run.student_snapshot("alice", clock.now)   # not joined: no row
     await manager.join(run, "alice")

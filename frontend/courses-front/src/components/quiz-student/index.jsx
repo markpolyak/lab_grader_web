@@ -320,6 +320,12 @@ export const QuizStudent = () => {
         {s.focus_rule && (s.state === "lobby" || s.state === "question") && !s.closed && (
           <Hint $error>
             {s.state === "question" && kind === "number" ? t("quiz.focusRuleNumber") : t("quiz.focusRule")}
+            {s.state === "lobby" && s.number_open && (
+              <>
+                <br />
+                {t("quiz.focusRuleCalc")}
+              </>
+            )}
           </Hint>
         )}
         {s.closed && <Status style={{ color: "#c62828" }}>{t("quiz.closedAway")}</Status>}
