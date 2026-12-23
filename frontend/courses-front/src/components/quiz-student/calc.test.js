@@ -26,18 +26,18 @@ test("унарный минус: −2^2 = −4, степень с отрицат
 });
 
 test("неявное умножение: 2π, 3(1+1), (2)(3), 2√(9)", () => {
-  assert.equal(calc("2", "π"), "6.283185307");
+  assert.equal(calc("2", "π"), "6.28318530718");
   assert.equal(calc("3", "(", "1", "+", "1", ")"), "6");
   assert.equal(calc("(", "2", ")", "(", "3", ")"), "6");
   assert.equal(calc("2", "√(", "9", ")"), "6");
 });
 
 test("функции и константы", () => {
-  assert.equal(calc("√(", "2", ")"), "1.414213562");
+  assert.equal(calc("√(", "2", ")"), "1.41421356237");
   assert.equal(calc("ln(", "e", ")"), "1");
   assert.equal(calc("log₂(", "1024", ")"), "10");
   assert.equal(calc("lg(", "1000", ")"), "3");
-  assert.equal(calc("exp(", "1", ")"), "2.718281828");
+  assert.equal(calc("exp(", "1", ")"), "2.71828182846");
   assert.equal(calc("log₂(", "4096", "÷", "4", ")"), "10");
 });
 
@@ -61,16 +61,32 @@ test("ошибки: деление на 0, области определения
   fails("overflow", "exp(", "1000", ")");
 });
 
-test("вывод: до 10 значащих цифр, без экспоненты и лишних нулей", () => {
-  assert.equal(formatNumber(1 / 3), "0.3333333333");
-  assert.equal(formatNumber(2 / 3), "0.6666666667");
+test("вывод: 12 значащих цифр, без экспоненты и лишних нулей", () => {
+  assert.equal(formatNumber(1 / 3), "0.333333333333");
+  assert.equal(formatNumber(2 / 3), "0.666666666667");
   assert.equal(formatNumber(0.1 + 0.2), "0.3");
   assert.equal(formatNumber(1e-7), "0.0000001");
-  assert.equal(formatNumber(123456789012), "123456789000");
   assert.equal(formatNumber(-2.5), "-2.5");
   assert.equal(formatNumber(4096), "4096");
   assert.equal(formatNumber(-0), "0");
   assert.equal(formatNumber(1e-15), "0.000000000000001");
+  assert.equal(formatNumber(1.5e-9), "0.0000000015");
+});
+
+test("погрешность double не попадает в ответ", () => {
+  assert.equal(calc("exp(", "ln(", "4096", ")", ")"), "4096");     // 4095.999999999997
+  assert.equal(calc("√(", "2", ")", "^", "2"), "2");               // 2.0000000000000004
+  assert.equal(calc("0.1", "+", "0.2", "−", "0.3"), "0");          // 5.55e-17
+  assert.equal(calc("lg(", "1000", ")"), "3");
+  assert.equal(calc("log₂(", "2", "^", "40", ")"), "40");
+});
+
+test("целые до 10^15 - точно, все цифры (целый ответ проверяется без допуска)", () => {
+  assert.equal(calc("2", "^", "40"), "1099511627776");
+  assert.equal(calc("2", "^", "48", "−", "1"), "281474976710655");
+  assert.equal(calc("123456789012"), "123456789012");
+  assert.equal(calc("999999999999999"), "999999999999999");
+  assert.equal(calc("4", "×", "1024", "×", "1024", "×", "1024"), "4294967296");
 });
 
 test("кнопки: =, продолжение от результата, новый ввод после результата, ⌫ и C", () => {
@@ -81,6 +97,8 @@ test("кнопки: =, продолжение от результата, нов�
   s = press(s, "×");
   s = press(s, "8");
   assert.equal(display(s.tokens), "0.25 × 8");
+  assert.equal(display(["3", "×", "−", "2"]), "3 × −2");
+  assert.equal(display(["−", "√(", "4", ")", "−", "1"]), "−√(4) − 1");
   s = press(s, "=");
   assert.equal(s.result, "2");
   s = press(s, "7");
@@ -96,10 +114,49 @@ test("кнопки: =, продолжение от результата, нов�
   assert.deepEqual(s, EMPTY);
 });
 
-test("отрицательный результат продолжается как число", () => {
+test("отрицательный результат продолжается в скобках: (−3)^2 = 9, как на экране", () => {
   let s = EMPTY;
   for (const key of ["2", "−", "5", "="]) s = press(s, key);
   assert.equal(s.result, "-3");
-  for (const key of ["^", "2", "="]) s = press(s, key);
+  s = press(s, "^");
+  assert.equal(display(s.tokens), "(−3)^");
+  for (const key of ["2", "="]) s = press(s, key);
   assert.equal(s.result, "9");
+});
+
+test("результат - обычные цифры: дописанная цифра продолжает число, как на экране", () => {
+  let s = EMPTY;
+  for (const key of ["2", "="]) s = press(s, key);
+  s = press(s, "×");
+  s = press(s, "⌫");
+  s = press(s, "5");
+  assert.equal(display(s.tokens), "25");
+  s = press(s, "=");
+  assert.equal(s.result, "25");
+});
+
+// What the server accepts in a number answer (grading/quiz.py: parse_number, MAX_TEXT_ANSWER)
+const SERVER_NUMBER = /^-?(\d+)(\.\d+)?$/;
+
+test("случайные нажатия: только ошибки калькулятора, результат всегда принимается сервером", () => {
+  const keys = ["0", "1", "2", "5", "9", ".", "+", "−", "×", "÷", "^", "(", ")", "√(", "ln(", "log₂(", "lg(", "exp(",
+                "π", "e", "⌫", "C", "="];
+  let seed = 12345;
+  const rnd = () => ((seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648);
+  let results = 0;
+  for (let run = 0; run < 20000; run++) {
+    let s = EMPTY;
+    const length = 1 + Math.floor(rnd() * 14);
+    for (let i = 0; i < length; i++) s = press(s, keys[Math.floor(rnd() * keys.length)]);
+    s = press(s, "=");
+    if (s.result !== null) {
+      results++;
+      assert.match(s.result, SERVER_NUMBER, display(s.tokens));
+      assert.ok(s.result.length <= 100, display(s.tokens));
+      assert.ok(Math.abs(Number(s.result)) < 1e15);
+    } else {
+      assert.ok(["divZero", "noClose", "extraClose", "domain", "overflow", "syntax"].includes(s.error), String(s.error));
+    }
+  }
+  assert.ok(results > 1000);
 });
