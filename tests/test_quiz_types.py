@@ -124,6 +124,10 @@ class TestChecks:
         assert parse_number("1 024") == Decimal("1024")
         assert parse_number(",5") == Decimal("0.5")
         assert parse_number("+3") == Decimal("3")
+        # Minus sign, en dash, em dash (autocorrection) - all a minus
+        for minus in ("-", "−", "–", "—"):
+            assert parse_number(f"{minus}2,5") == Decimal("-2.5")
+        assert parse_number("--5") is None and parse_number("5-") is None
         for bad in ("3/4", "1e3", "abc", "", "-", "1.2.3", None):
             assert parse_number(bad) is None
 

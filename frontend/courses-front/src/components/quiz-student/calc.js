@@ -196,3 +196,14 @@ export function display(tokens) {
     .replace(/\s+/g, " ")
     .trim();
 }
+
+/**
+ * The "±" button by a number field: the iPhone number keypad has no minus.
+ * Removes a leading sign (any dash a keyboard may type) or adds a minus.
+ */
+export function toggleSign(text) {
+  const value = text.trimStart();
+  if (/^[-−–—]/.test(value)) return value.slice(1).trimStart();
+  if (value.startsWith("+")) return "-" + value.slice(1).trimStart();
+  return "-" + value;
+}

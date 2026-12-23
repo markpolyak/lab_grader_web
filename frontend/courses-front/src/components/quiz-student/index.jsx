@@ -3,6 +3,7 @@ import { useParams, useSearchParams } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import { QuizMarkdown } from "../quiz-markdown";
 import { Calculator } from "./Calculator";
+import { toggleSign } from "./calc";
 import {
   AnswerButton,
   AnswerInput,
@@ -13,6 +14,7 @@ import {
   Page,
   PrimaryButton,
   QuestionText,
+  SignButton,
   Status,
   Title,
 } from "./styled";
@@ -403,20 +405,34 @@ export const QuizStudent = () => {
                 }}
               >
                 {precisionHint() && open && <Hint>{precisionHint()}</Hint>}
-                <AnswerInput
-                  type="text"
-                  inputMode={kind === "number" ? "decimal" : "text"}
-                  autoComplete="off"
-                  autoCapitalize="off"
-                  spellCheck={false}
-                  maxLength={100}
-                  placeholder={t(kind === "number" ? "quiz.numberPlaceholder" : "quiz.textPlaceholder")}
-                  value={answered !== null ? String(answered) : current.typed}
-                  disabled={!open || pending}
-                  $correct={s.state === "reveal" && s.answered_correctly}
-                  $wrong={s.state === "reveal" && answered !== null && !s.answered_correctly}
-                  onChange={(e) => updateDraft({ typed: e.target.value })}
-                />
+                <div style={{ display: "flex", gap: 8 }}>
+                  <AnswerInput
+                    style={{ flex: 1, minWidth: 0 }}
+                    type="text"
+                    inputMode={kind === "number" ? "decimal" : "text"}
+                    autoComplete="off"
+                    autoCapitalize="off"
+                    spellCheck={false}
+                    maxLength={100}
+                    placeholder={t(kind === "number" ? "quiz.numberPlaceholder" : "quiz.textPlaceholder")}
+                    value={answered !== null ? String(answered) : current.typed}
+                    disabled={!open || pending}
+                    $correct={s.state === "reveal" && s.answered_correctly}
+                    $wrong={s.state === "reveal" && answered !== null && !s.answered_correctly}
+                    onChange={(e) => updateDraft({ typed: e.target.value })}
+                  />
+                  {kind === "number" && open && (
+                    <SignButton
+                      type="button"
+                      aria-label={t("quiz.toggleSign")}
+                      title={t("quiz.toggleSign")}
+                      disabled={pending}
+                      onClick={() => updateDraft({ typed: toggleSign(current.typed) })}
+                    >
+                      ±
+                    </SignButton>
+                  )}
+                </div>
                 {open && kind === "number" && s.calculator && (
                   <Calculator key={s.question} disabled={pending} onResult={(value) => updateDraft({ typed: value })} />
                 )}

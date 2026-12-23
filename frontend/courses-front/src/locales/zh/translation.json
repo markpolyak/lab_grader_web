@@ -369,7 +369,8 @@
         "overflow": "数值过大",
         "syntax": "表达式不完整或有误"
       }
-    }
+    },
+    "toggleSign": "切换正负号（负号）"
   },
   "quizAdmin": {
     "title": "测验",

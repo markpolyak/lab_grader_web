@@ -366,7 +366,8 @@
         "overflow": "The number is too large",
         "syntax": "The expression is incomplete or invalid"
       }
-    }
+    },
+    "toggleSign": "Change sign (minus)"
   },
   "quizAdmin": {
     "title": "Quizzes",

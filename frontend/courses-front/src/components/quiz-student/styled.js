@@ -237,3 +237,21 @@ export const CalcToggle = styled.button`
     cursor: default;
   }
 `;
+
+// "±" by the number field: the iPhone number keypad has no minus
+export const SignButton = styled.button`
+  flex: 0 0 56px;
+  min-height: 56px;
+  border-radius: 10px;
+  border: 2px solid #ccc;
+  background: #f5f5f7;
+  color: #222;
+  font-size: 24px;
+  cursor: pointer;
+  touch-action: manipulation;
+
+  &:disabled {
+    opacity: 0.5;
+    cursor: default;
+  }
+`;

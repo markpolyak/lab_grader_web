@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { CalcError, EMPTY, display, evaluate, formatNumber, press } from "./calc.js";
+import { CalcError, EMPTY, display, evaluate, formatNumber, press, toggleSign } from "./calc.js";
 
 // "12+3" -> ["1","2","+","3"]; functions and multi-char tokens are given as they are.
 const toks = (...parts) => parts.flatMap((p) => (/^[0-9.]+$/.test(p) ? p.split("") : [p]));
@@ -159,4 +159,15 @@ test("случайные нажатия: только ошибки кальку�
     }
   }
   assert.ok(results > 1000);
+});
+
+test("кнопка ±: добавляет минус, убирает любой знак в начале", () => {
+  assert.equal(toggleSign("12,5"), "-12,5");
+  assert.equal(toggleSign("-12,5"), "12,5");
+  assert.equal(toggleSign("−3"), "3");
+  assert.equal(toggleSign("– 3"), "3");
+  assert.equal(toggleSign("+3"), "-3");
+  assert.equal(toggleSign(""), "-");
+  assert.equal(toggleSign("-"), "");
+  assert.equal(toggleSign(toggleSign("0.5")), "0.5");
 });

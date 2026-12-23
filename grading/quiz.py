@@ -53,6 +53,8 @@ _BOLD_RE = re.compile(r"\*\*(.+?)\*\*")
 _TOLERANCE_RE = re.compile(r"^\s*(?:±|\+-|\+/-)\s*(\S+)")
 _NUMBER_RE = re.compile(r"^([+-]?)(\d*)(?:[.,](\d+))?$")
 _NUMBER_SPACES_RE = re.compile(r"[\s\u00a0\u2009\u202f']")
+# A minus as keyboards and autocorrection type it: minus sign, en dash, em dash
+_MINUS_TRANSLATION = str.maketrans({"−": "-", "–": "-", "—": "-"})
 _INVISIBLE_RE = re.compile("[\u00ad\u200b\u200c\u200d\u2060\ufeff]")
 _TEXT_EDGES = " \t\"'«»„“”`.,;:!?"
 MAX_TEXT_ANSWER = 100
@@ -481,12 +483,14 @@ def parse_number(text) -> Decimal | None:
     Decimal('1024.5')
     >>> parse_number("−0.25")
     Decimal('-0.25')
+    >>> parse_number("–5")
+    Decimal('-5.0')
     >>> parse_number("1e3") is None
     True
     """
     if not isinstance(text, str):
         return None
-    cleaned = _NUMBER_SPACES_RE.sub("", text.strip()).replace("−", "-")
+    cleaned = _NUMBER_SPACES_RE.sub("", text.strip()).translate(_MINUS_TRANSLATION)
     match = _NUMBER_RE.match(cleaned)
     if not match or not (match.group(2) or match.group(3)):
         return None
@@ -498,7 +502,7 @@ def parse_number(text) -> Decimal | None:
 
 def _decimals(text: str) -> int:
     cleaned = _NUMBER_SPACES_RE.sub("", text.strip())
-    match = _NUMBER_RE.match(cleaned.replace("−", "-"))
+    match = _NUMBER_RE.match(cleaned.translate(_MINUS_TRANSLATION))
     return len(match.group(3) or "") if match else 0
 
 
