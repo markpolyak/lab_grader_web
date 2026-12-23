@@ -1714,6 +1714,32 @@ class TestAway:
         assert past.away_close and past.answer_closed(past.participants["bob"], 0)
         assert "закрыт: уход" in results_csv(past)
 
+    async def test_away_close_spares_number_questions(self, manager, clock):
+        # A calculation needs the phone's calculator: on a number question leaving is
+        # recorded, the answer stays open; the next (choice) question closes as usual.
+        run = await manager.open("os", {}, "k6", make_typed_quiz(), away_close=True)
+        await manager.join(run, "alice")
+        await manager.start(run)
+        await manager.reveal_if_due(run, 0, force=True)
+        await manager.next(run)                      # question 2 - number
+        assert run.variant(1).kind == "number" and not run.away_closes(1) and run.away_closes(0)
+        await manager.focus(run, "alice", True)
+        clock.now += 20
+        await manager.focus(run, "alice", False)
+        snap = run.student_snapshot("alice", clock.now)
+        assert snap["focus_rule"] is True and "closed" not in snap
+        assert await manager.answer(run, "alice", 1, value="0.667") is True
+        alice = run.participants["alice"]
+        assert alice.away_count == {1: 1} and alice.away_seconds == {1: 20.0}
+        from grading.quiz_results import results_csv
+        assert "уход 1× 20,0 с" in results_csv(run)
+        await manager.reveal_if_due(run, 1, force=True)
+        await manager.next(run)                      # question 3 - text: closes
+        await manager.focus(run, "alice", True)
+        clock.now += 4
+        await manager.focus(run, "alice", False)
+        assert run.student_snapshot("alice", clock.now)["closed"] is True
+
     async def test_without_away_close_nothing_closes(self, manager, run, clock):
         await manager.start(run)
         await manager.focus(run, "Bob", True)

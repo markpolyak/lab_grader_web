@@ -318,7 +318,9 @@ export const QuizStudent = () => {
 
         {s.state === "lobby" && <Status>{t("quiz.waiting")}</Status>}
         {s.focus_rule && (s.state === "lobby" || s.state === "question") && !s.closed && (
-          <Hint $error>{t("quiz.focusRule")}</Hint>
+          <Hint $error>
+            {s.state === "question" && kind === "number" ? t("quiz.focusRuleNumber") : t("quiz.focusRule")}
+          </Hint>
         )}
         {s.closed && <Status style={{ color: "#c62828" }}>{t("quiz.closedAway")}</Status>}
 

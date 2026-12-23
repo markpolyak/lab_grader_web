@@ -350,7 +350,8 @@
     "yourValues": "Your values:",
     "pickedUnsent": "Ticked: {{count}} - press “Answer”",
     "submitNow": "Press “Answer” or your answer will not count",
-    "focusRule": "Stay on this page during a question: switching to another app or tab closes your answer to it",
+    "focusRule": "Stay on this page during a question: switching to another app or tab closes your answer to it. In questions with a number answer you may open a calculator, the answer stays open",
+    "focusRuleNumber": "You may switch to a calculator in this question, the answer stays open. Leaving the page is recorded",
     "closedAway": "You left the page - the answer to this question is closed"
   },
   "quizAdmin": {
@@ -457,7 +458,7 @@
     "poolShow": "each student gets their own set: {{right}} correct, {{wrong}} wrong",
     "tableAnswer": "answer",
     "awayClose": "Close the answer on leaving the page",
-    "awayCloseHint": "If during a question a student spends 3 s or more in total outside the quiz page (another app or tab), their answer to that question is closed. Students see the rule on their phones."
+    "awayCloseHint": "If during a question a student spends 3 s or more in total outside the quiz page (another app or tab), their answer to that question is closed. Number questions stay open (a calculator is needed), leaving is only recorded in the results. Students see the rule on their phones."
   },
   "scoreImport": {
     "title": "Scores from a file",

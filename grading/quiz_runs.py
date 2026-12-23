@@ -51,7 +51,8 @@ CODE_LENGTH = 6
 ANSWER_GRACE_SECONDS = 1.0
 # "Close the answer on leaving the page" (chosen at opening): once a student's
 # time away from the page during one question adds up to this, their answer
-# to that question is no longer accepted.
+# to that question is no longer accepted. Number questions are exempt: a
+# calculation needs the phone's calculator, so leaving is only recorded there.
 AWAY_CLOSE_SECONDS = 3.0
 ROSTER_REREAD_SECONDS = 60
 FINISHED_CODE_TTL_SECONDS = 3600
@@ -513,9 +514,13 @@ class QuizRun:
         random.Random(f"{self.run_id}:{i}:rows").shuffle(rows)
         return variant.rows[rows[participant.order % len(rows)]]
 
+    def away_closes(self, i: int) -> bool:
+        """Leaving the page can close question i: the rule is on and it is not a number question."""
+        return self.away_close and 0 <= i < len(self.quiz.questions) and self.quiz.questions[i].kind != NUMBER
+
     def answer_closed(self, participant: "Participant", i: int) -> bool:
         """Question i is closed for this student: they were away from the page too long during it."""
-        return self.away_close and participant.away_seconds.get(i, 0.0) >= AWAY_CLOSE_SECONDS
+        return self.away_closes(i) and participant.away_seconds.get(i, 0.0) >= AWAY_CLOSE_SECONDS
 
     def option_order(self, login: str, i: int) -> list[int]:
         """
