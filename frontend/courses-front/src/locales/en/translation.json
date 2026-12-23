@@ -353,7 +353,20 @@
     "focusRule": "Stay on this page during a question: switching to another app or tab closes your answer to it",
     "focusRuleCalc": "In questions with a number answer you may open a calculator, the answer stays open",
     "focusRuleNumber": "You may switch to a calculator in this question, the answer stays open. Leaving the page is recorded",
-    "closedAway": "You left the page - the answer to this question is closed"
+    "closedAway": "You left the page - the answer to this question is closed",
+    "calc": {
+      "open": "Calculator",
+      "hide": "Hide",
+      "toAnswer": "Use as answer",
+      "errors": {
+        "divZero": "Division by 0",
+        "noClose": "Missing closing bracket",
+        "extraClose": "Extra closing bracket",
+        "domain": "The function is undefined for this value",
+        "overflow": "The number is too large",
+        "syntax": "The expression is incomplete or invalid"
+      }
+    }
   },
   "quizAdmin": {
     "title": "Quizzes",
@@ -377,7 +390,8 @@
       "seconds": "Seconds per question",
       "variantsPerStudent": "Different question variants for different students (test)",
       "revealSeconds": "Seconds to show the answer",
-      "revealSecondsHint": "then the next question starts; 0 - by button only"
+      "revealSecondsHint": "then the next question starts; 0 - by button only",
+      "calculator": "Calculator on the phone in number questions (leaving the page closes them too)"
     },
     "columns": {
       "title": "Quiz",

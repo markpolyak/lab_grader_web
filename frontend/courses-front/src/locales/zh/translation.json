@@ -356,7 +356,20 @@
     "focusRule": "答题期间请勿离开此页面：切换到其他应用或标签页后，本题将无法作答",
     "focusRuleCalc": "数字作答题可以打开计算器，不会关闭作答",
     "focusRuleNumber": "本题可以切换到计算器，不会关闭作答。离开页面会被记录",
-    "closedAway": "你离开过页面 - 本题已无法作答"
+    "closedAway": "你离开过页面 - 本题已无法作答",
+    "calc": {
+      "open": "计算器",
+      "hide": "隐藏",
+      "toAnswer": "填入答案",
+      "errors": {
+        "divZero": "除数为 0",
+        "noClose": "缺少右括号",
+        "extraClose": "多余的右括号",
+        "domain": "该值不在函数定义域内",
+        "overflow": "数值过大",
+        "syntax": "表达式不完整或有误"
+      }
+    }
   },
   "quizAdmin": {
     "title": "测验",
@@ -380,7 +393,8 @@
       "seconds": "每题秒数",
       "variantsPerStudent": "不同学生使用不同题目变体（考试）",
       "revealSeconds": "显示答案秒数",
-      "revealSecondsHint": "之后自动进入下一题；0 表示仅手动"
+      "revealSecondsHint": "之后自动进入下一题；0 表示仅手动",
+      "calculator": "数字作答题在手机上提供计算器（离开页面同样会关闭作答）"
     },
     "columns": {
       "title": "测验",

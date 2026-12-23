@@ -60,6 +60,7 @@ const EMPTY_FORM = {
   "seconds-per-question": "20",
   "reveal-seconds": "10",
   "variants-per-student": false,
+  calculator: false,
 };
 
 // The edit form from a quiz summary (GET .../quizzes).
@@ -70,6 +71,7 @@ const formOf = (quiz) => ({
   "seconds-per-question": String(quiz.seconds_per_question),
   "reveal-seconds": String(quiz.reveal_seconds),
   "variants-per-student": !!quiz.variants_per_student,
+  calculator: !!quiz.calculator,
 });
 
 export const QuizList = () => {
@@ -141,6 +143,7 @@ export const QuizList = () => {
       ...EMPTY_FORM,
       ...found,
       "variants-per-student": String(found["variants-per-student"] || "").toLowerCase() === "true",
+      calculator: String(found.calculator || "").toLowerCase() === "true",
     });
   };
 
@@ -242,6 +245,15 @@ export const QuizList = () => {
             />
           }
           label={t("quizAdmin.fields.variantsPerStudent")}
+        />
+        <FormControlLabel
+          control={
+            <Checkbox
+              checked={!!values.calculator}
+              onChange={(e) => setValues((prev) => ({ ...prev, calculator: e.target.checked }))}
+            />
+          }
+          label={t("quizAdmin.fields.calculator")}
         />
       </>
     );

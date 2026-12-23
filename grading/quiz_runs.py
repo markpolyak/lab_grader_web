@@ -52,7 +52,8 @@ ANSWER_GRACE_SECONDS = 1.0
 # "Close the answer on leaving the page" (chosen at opening): once a student's
 # time away from the page during one question adds up to this, their answer
 # to that question is no longer accepted. Number questions are exempt: a
-# calculation needs the phone's calculator, so leaving is only recorded there.
+# calculation needs the phone's calculator, so leaving is only recorded there -
+# unless the quiz has its own calculator on the page (`calculator: true`).
 AWAY_CLOSE_SECONDS = 3.0
 ROSTER_REREAD_SECONDS = 60
 FINISHED_CODE_TTL_SECONDS = 3600
@@ -515,8 +516,13 @@ class QuizRun:
         return variant.rows[rows[participant.order % len(rows)]]
 
     def away_closes(self, i: int) -> bool:
-        """Leaving the page can close question i: the rule is on and it is not a number question."""
-        return self.away_close and 0 <= i < len(self.quiz.questions) and self.quiz.questions[i].kind != NUMBER
+        """
+        Leaving the page can close question i: the rule is on, and it is not a
+        number question - or the page has a calculator for it.
+        """
+        if not self.away_close or not 0 <= i < len(self.quiz.questions):
+            return False
+        return self.quiz.questions[i].kind != NUMBER or self.quiz.settings.calculator
 
     def answer_closed(self, participant: "Participant", i: int) -> bool:
         """Question i is closed for this student: they were away from the page too long during it."""
@@ -575,7 +581,9 @@ class QuizRun:
         data["in_room"] = self.in_room
         # The phone warns about the rule (the name avoids "away": no away data on phones)
         data["focus_rule"] = self.away_close
-        if self.away_close and any(q.kind == NUMBER for q in self.quiz.questions):
+        if self.away_close and not self.quiz.settings.calculator and any(
+            q.kind == NUMBER for q in self.quiz.questions
+        ):
             # Number questions stay open under the rule (§10.1 of the types plan)
             data["number_open"] = True
         participant = self.participants.get(login.casefold()) if login else None
@@ -591,6 +599,8 @@ class QuizRun:
             if variant.values:
                 data["values"] = [{"name": n, "value": v} for n, v in zip(base.names, variant.values)]
             data["kind"] = variant.kind
+            if variant.kind == NUMBER and self.quiz.settings.calculator:
+                data["calculator"] = True
             if variant.kind in CHOICE_KINDS:
                 data["options"] = [{"id": o, "text": variant.options[o]} for o in order]
             precision = variant.precision()

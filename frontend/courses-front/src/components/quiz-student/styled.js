@@ -175,3 +175,65 @@ export const OfflineBadge = styled.div`
   padding: 2px 8px;
   border-radius: 10px;
 `;
+
+// Calculator (§10.2 of the question types plan)
+export const CalcPanel = styled.div`
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border: 1px solid #ddd;
+  border-radius: 10px;
+  background: #fafafa;
+`;
+
+export const CalcDisplay = styled.div`
+  font-size: 18px;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  padding: 6px 8px;
+  background: #fff;
+  border-radius: 6px;
+  border: 1px solid #e0e0e0;
+  overflow-wrap: anywhere;
+  min-height: 2.6em;
+`;
+
+export const CalcGrid = styled.div`
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 6px;
+`;
+
+export const CalcKey = styled.button`
+  min-height: 44px;
+  border-radius: 8px;
+  border: 1px solid #ccc;
+  background: ${(p) => (p.$accent ? "#1976d2" : p.$muted ? "#eceff1" : "#fff")};
+  color: ${(p) => (p.$accent ? "#fff" : "#222")};
+  font-size: 18px;
+  cursor: pointer;
+  touch-action: manipulation;
+  padding: 0 4px;
+
+  &:disabled {
+    opacity: 0.5;
+    cursor: default;
+  }
+`;
+
+export const CalcToggle = styled.button`
+  min-height: 40px;
+  border-radius: 8px;
+  border: 1px dashed #999;
+  background: #fff;
+  color: #333;
+  font-size: 15px;
+  cursor: pointer;
+  touch-action: manipulation;
+
+  &:disabled {
+    opacity: 0.5;
+    cursor: default;
+  }
+`;

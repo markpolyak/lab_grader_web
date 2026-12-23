@@ -217,7 +217,9 @@ Live multiple-choice quiz at the end of a lecture, scores written to the course 
   open absence first, then refuses with `AWAY_CLOSED`. Derived from the `away` events, nothing new
   to replay. The phone gets `focus_rule` and `closed` (field names avoid "away"). Number questions
   are exempt (`QuizRun.away_closes(i)`: a calculation needs the phone's calculator) - leaving is
-  only recorded; `number_open` in the snapshot tells the lobby the quiz has such questions.
+  only recorded; `number_open` in the snapshot tells the lobby the quiz has such questions. A quiz
+  with `calculator: true` shows an on-page calculator under number questions
+  (`quiz-student/calc.js`, recursive descent, no `eval`) and the rule covers them again.
 - **Question kinds** (`docs/QUIZ_QUESTION_TYPES_PLAN.md`): single/multiple choice, number, text -
   decided by the answer list, not by words (`grading/quiz.py:_build_variant`); all variants of a
   question share a kind. `check_answer` validates the request field for the kind, `Variant.credit`

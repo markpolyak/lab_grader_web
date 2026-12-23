@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useParams, useSearchParams } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import { QuizMarkdown } from "../quiz-markdown";
+import { Calculator } from "./Calculator";
 import {
   AnswerButton,
   AnswerInput,
@@ -319,7 +320,7 @@ export const QuizStudent = () => {
         {s.state === "lobby" && <Status>{t("quiz.waiting")}</Status>}
         {s.focus_rule && (s.state === "lobby" || s.state === "question") && !s.closed && (
           <Hint $error>
-            {s.state === "question" && kind === "number" ? t("quiz.focusRuleNumber") : t("quiz.focusRule")}
+            {s.state === "question" && kind === "number" && !s.calculator ? t("quiz.focusRuleNumber") : t("quiz.focusRule")}
             {s.state === "lobby" && s.number_open && (
               <>
                 <br />
@@ -416,6 +417,9 @@ export const QuizStudent = () => {
                   $wrong={s.state === "reveal" && answered !== null && !s.answered_correctly}
                   onChange={(e) => updateDraft({ typed: e.target.value })}
                 />
+                {open && kind === "number" && s.calculator && (
+                  <Calculator key={s.question} disabled={pending} onResult={(value) => updateDraft({ typed: value })} />
+                )}
                 {submitReminder}
                 {open && (
                   <PrimaryButton type="submit" $attention={unsent} disabled={!current.typed.trim() || pending}>

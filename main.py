@@ -3172,6 +3172,7 @@ def _quiz_summary(quiz_id: str, quiz, version: str | None = None) -> dict:
         "max_points": format_points(s.max_points),
         "seconds_per_question": s.seconds_per_question,
         "variants_per_student": s.variants_per_student,
+        "calculator": s.calculator,
         # The most variants any question has - per-student variants need > 1
         "max_variants": max((len(q.variants) for q in quiz.questions), default=0),
         # Not blocking the upload (§9.4 of docs/QUIZ_QUESTION_TYPES_PLAN.md)
@@ -3209,6 +3210,7 @@ async def admin_upload_quiz(
     seconds_per_question: str = Form("", alias="seconds-per-question"),
     reveal_seconds: str = Form("", alias="reveal-seconds"),
     variants_per_student: str = Form("", alias="variants-per-student"),
+    calculator: str = Form(""),
     admin: AdminIdentity = Depends(require_course_access),
 ):
     """Parse and check the bank (§3.1), write it with the parameters in its front matter."""
@@ -3224,6 +3226,7 @@ async def admin_upload_quiz(
                 "seconds-per-question": seconds_per_question,
                 "reveal-seconds": reveal_seconds,
                 "variants-per-student": variants_per_student,
+                "calculator": calculator,
             }.items() if str(value).strip()
         }
         quiz = parse_quiz(text, overrides)
@@ -3275,6 +3278,7 @@ class QuizSettingsUpdate(BaseModel):
     seconds_per_question: int | str = Field(alias="seconds-per-question")
     reveal_seconds: int | str = Field(10, alias="reveal-seconds")
     variants_per_student: bool = Field(False, alias="variants-per-student")
+    calculator: bool = False
     # Version of the file the form was filled from - a concurrent change is a 409
     version: str
 

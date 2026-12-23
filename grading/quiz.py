@@ -250,6 +250,9 @@ class QuizSettings:
     # so a neighbour's screen does not give the answer away. Off - one variant
     # for everybody, picked when the run is opened.
     variants_per_student: bool = False
+    # A calculator on the phone under number questions (§10.2 of the question
+    # types plan): with it, leaving the page closes number questions too.
+    calculator: bool = False
 
     def to_front_matter(self) -> dict:
         data = {
@@ -262,6 +265,8 @@ class QuizSettings:
             data["reveal-seconds"] = self.reveal_seconds
         if self.variants_per_student:
             data["variants-per-student"] = True
+        if self.calculator:
+            data["calculator"] = True
         return data
 
 
@@ -369,6 +374,7 @@ def settings_from(values: dict, default_title: str | None = None) -> QuizSetting
     return QuizSettings(
         title=title, short_name=short_name, max_points=max_points, seconds_per_question=seconds,
         reveal_seconds=reveal, variants_per_student=_as_bool(values.get("variants-per-student")),
+        calculator=_as_bool(values.get("calculator")),
     )
 
 

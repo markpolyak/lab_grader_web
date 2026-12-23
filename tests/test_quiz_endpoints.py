@@ -582,7 +582,7 @@ class TestQuizFiles:
         assert data.pop("version")
         assert data == {"id": "lecture-5", "title": "Квиз 5", "short_name": "К5", "questions": 2,
                         "max_points": "2", "seconds_per_question": 30, "reveal_seconds": 10,
-                        "variants_per_student": False, "max_variants": 2, "warnings": []}
+                        "variants_per_student": False, "calculator": False, "max_variants": 2, "warnings": []}
         stored = (env / "quizzes" / "os" / "lecture-5.md").read_text(encoding="utf-8")
         assert stored.startswith("---\ntitle: Квиз 5\nshort-name: К5\n")
 
@@ -904,6 +904,23 @@ class TestVariantsPerStudent:
         answer = [l for l in lines if l["event"] == "answer"][0]
         assert answer["variant"] == run.variant(0, "s1").label
         assert lines[0]["variants"] == "per-student"
+
+
+def test_calculator_setting_upload_edit_and_file(client, env):
+    as_teacher(client)
+    response = upload(client, calculator="on")
+    assert response.status_code == 201 and response.json()["calculator"] is True
+    stored = (env / "quizzes" / "os" / "lecture-5.md").read_text(encoding="utf-8")
+    assert "calculator: true" in stored
+    assert client.get("/admin/courses/os/quizzes").json()[0]["calculator"] is True
+    form = {"title": "Квиз 5", "short-name": "К5", "max-points": "2", "seconds-per-question": 20,
+            "reveal-seconds": 10, "version": response.json()["version"]}
+    edited = client.put("/admin/courses/os/quizzes/lecture-5", json=form)
+    assert edited.status_code == 200 and edited.json()["calculator"] is False
+    assert "calculator" not in (env / "quizzes" / "os" / "lecture-5.md").read_text(encoding="utf-8")
+    edited = client.put("/admin/courses/os/quizzes/lecture-5", json={**form, "version": edited.json()["version"],
+                                                                     "calculator": True})
+    assert edited.json()["calculator"] is True
 
 
 def test_upload_with_variants_per_student(client):
@@ -1749,6 +1766,42 @@ class TestAway:
         assert snap["focus_rule"] is True and "number_open" not in snap
         off = await manager.open("os3", {}, "k9", make_typed_quiz())
         assert "number_open" not in off.student_snapshot(None, 0)
+
+    async def test_calculator_brings_the_rule_back_to_number_questions(self, manager, clock, recorder, tmp_path):
+        # With the calculator on the page there is no reason to leave it: number questions close too
+        quiz = parse_quiz(TYPED_BANK, {"short-name": "К6", "max-points": 4, "calculator": True})
+        assert quiz.settings.calculator is True
+        run = await manager.open("os", {}, "k6", quiz, away_close=True)
+        await manager.join(run, "alice")
+        lobby = run.student_snapshot("alice", clock.now)
+        assert lobby["focus_rule"] is True and "number_open" not in lobby
+        await manager.start(run)
+        assert "calculator" not in run.student_snapshot("alice", clock.now)   # choice question
+        await manager.reveal_if_due(run, 0, force=True)
+        await manager.next(run)                      # question 2 - number
+        assert run.away_closes(1)
+        assert run.student_snapshot("alice", clock.now)["calculator"] is True
+        await manager.focus(run, "alice", True)
+        clock.now += 4
+        await manager.focus(run, "alice", False)
+        assert run.student_snapshot("alice", clock.now)["closed"] is True
+        with pytest.raises(QuizRunError) as e:
+            await manager.answer(run, "alice", 1, value="0.667")
+        assert e.value.code == "AWAY_CLOSED"
+        # The setting is in the logged quiz text: a recovered run keeps it
+        restarted = QuizRunManager(recorder.read, recorder.write, log_dir=str(tmp_path / "logs"), clock=clock)
+        (recovered,) = await restarted.recover(lambda course_id: {"name": course_id, "google": {"spreadsheet": "s"}})
+        assert recovered.quiz.settings.calculator is True and recovered.away_closes(1)
+
+    async def test_calculator_without_away_close(self, manager, clock):
+        quiz = parse_quiz(TYPED_BANK, {"short-name": "К6", "max-points": 4, "calculator": True})
+        run = await manager.open("os", {}, "k6", quiz)
+        await manager.join(run, "alice")
+        await manager.start(run)
+        await manager.reveal_if_due(run, 0, force=True)
+        await manager.next(run)
+        snap = run.student_snapshot("alice", clock.now)
+        assert snap["calculator"] is True and snap["focus_rule"] is False and not run.away_closes(1)
 
     async def test_without_away_close_nothing_closes(self, manager, run, clock):
         await manager.start(run)
