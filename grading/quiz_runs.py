@@ -1393,11 +1393,17 @@ class QuizRunManager:
     async def snapshots(self, run: QuizRun, make: Callable[[float], dict], ping_seconds: float = 15.0):
         """
         Yield the current snapshot at once, then one per change; `None` as a
-        keep-alive when nothing changed for `ping_seconds`. Ends after the run
-        has ended (for the projector: after the write report is in).
+        keep-alive when nothing was sent to this viewer for `ping_seconds`.
+        Ends after the run has ended (for the projector: after the write report is in).
+
+        The keep-alive counts from the last thing sent, not from the last change:
+        while others answer, the run changes all the time but this viewer's
+        snapshot does not, and a phone that hears nothing cannot tell a quiet
+        stream from a dead connection (it reconnects after a silence).
         """
         last = None
         last_content = None
+        sent_at = time.monotonic()
         while True:
             # A deadline nobody acted on yet still flips the state for the viewer.
             if run.state == QUESTION and run.deadline is not None and self.clock() > run.deadline + ANSWER_GRACE_SECONDS:
@@ -1412,13 +1418,19 @@ class QuizRunManager:
                 content = {k: v for k, v in snapshot.items() if k not in ("version", "remaining_ms", "next_in_ms")}
                 if content != last_content:
                     last_content = content
+                    sent_at = time.monotonic()
                     yield snapshot
                 if run.state == CANCELLED or (run.state == FINISHED and not run.writing):
                     return
-            try:
-                await asyncio.wait_for(waiter.wait(), timeout=ping_seconds)
-            except asyncio.TimeoutError:
-                yield None
+            wait = ping_seconds - (time.monotonic() - sent_at)
+            if wait > 0:
+                try:
+                    await asyncio.wait_for(waiter.wait(), timeout=wait)
+                    continue
+                except asyncio.TimeoutError:
+                    pass
+            sent_at = time.monotonic()
+            yield None
 
 
 def _merge_reports(old: dict | None, new: dict) -> dict:

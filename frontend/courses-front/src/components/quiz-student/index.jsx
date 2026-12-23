@@ -31,6 +31,12 @@ const isChoice = (kind) => !kind || kind === "single" || kind === "multiple";
 // Taps this soon after a question appears are ignored: a tap meant for the
 // previous screen would otherwise land on the new question's buttons.
 const TAP_GUARD_MS = 500;
+// The server sends an event or a ping at least every 5 s (SSE_PING_SECONDS);
+// after this long without one the connection is dead without an error (a
+// sleeping phone, the hall's Wi-Fi) - reconnect instead of freezing the timer.
+const SSE_SILENCE_MS = 12000;
+// Coming back to the page after this long without an event - reconnect at once
+const SSE_STALE_ON_RETURN_MS = 6000;
 
 export const QuizStudent = () => {
   const { code } = useParams();
@@ -102,25 +108,63 @@ export const QuizStudent = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [code, load]);
 
-  // 3. Live state over SSE once joined; EventSource reconnects by itself.
+  // 3. Live state over SSE once joined. EventSource reconnects by itself after
+  // an error, but not after a silently dead connection - hence the watchdog.
   const joined = info && info.joined;
   useEffect(() => {
     if (!joined) return undefined;
-    const source = new EventSource(`${API}/${encodeURIComponent(code)}/events`, { withCredentials: true });
+    let source = null;
     let version = -1;
-    source.onmessage = (event) => {
-      const data = JSON.parse(event.data);
+    let lastSeen = Date.now();
+    let ended = false;
+    const seen = () => {
+      lastSeen = Date.now();
       setOffline(false);
-      if (data.version < version) return;
-      version = data.version;
-      setSnapshot(data);
-      const left = data.state === "question" ? data.remaining_ms : data.state === "reveal" ? data.next_in_ms : null;
-      deadlineRef.current = left !== null && left !== undefined ? Date.now() + left : null;
-      setRemaining(left || 0);
-      if (data.state === "finished" || data.state === "cancelled") source.close();
     };
-    source.onerror = () => setOffline(true);
-    return () => source.close();
+    const connect = () => {
+      if (source) source.close();
+      // A new stream starts with the full current snapshot
+      version = -1;
+      lastSeen = Date.now();
+      source = new EventSource(`${API}/${encodeURIComponent(code)}/events`, { withCredentials: true });
+      source.onmessage = (event) => {
+        seen();
+        const data = JSON.parse(event.data);
+        if (data.version < version) return;
+        version = data.version;
+        setSnapshot(data);
+        const left = data.state === "question" ? data.remaining_ms : data.state === "reveal" ? data.next_in_ms : null;
+        deadlineRef.current = left !== null && left !== undefined ? Date.now() + left : null;
+        setRemaining(left || 0);
+        if (data.state === "finished" || data.state === "cancelled") {
+          ended = true;
+          source.close();
+        }
+      };
+      source.addEventListener("ping", seen);
+      source.onerror = () => setOffline(true);
+    };
+    const silence = () => Date.now() - lastSeen;
+    connect();
+    const watchdog = setInterval(() => {
+      if (!ended && silence() > SSE_SILENCE_MS) {
+        setOffline(true);
+        connect();
+      }
+    }, 2000);
+    const onReturn = () => {
+      if (!ended && document.visibilityState === "visible" && silence() > SSE_STALE_ON_RETURN_MS) connect();
+    };
+    document.addEventListener("visibilitychange", onReturn);
+    window.addEventListener("focus", onReturn);
+    window.addEventListener("online", onReturn);
+    return () => {
+      clearInterval(watchdog);
+      document.removeEventListener("visibilitychange", onReturn);
+      window.removeEventListener("focus", onReturn);
+      window.removeEventListener("online", onReturn);
+      if (source) source.close();
+    };
   }, [code, joined]);
 
   // The page going to the background during an open question (another app,
@@ -135,10 +179,7 @@ export const QuizStudent = () => {
   useEffect(() => {
     if (!joined) return undefined;
     let away = false;
-    const send = (value) => {
-      if (away === value) return;
-      if (value && !openQuestionRef.current) return;
-      away = value;
+    const post = (value) =>
       fetch(`${API}/${encodeURIComponent(code)}/focus`, {
         method: "POST",
         credentials: "include",
@@ -146,7 +187,15 @@ export const QuizStudent = () => {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ away: value }),
       }).catch(() => {});
+    const send = (value) => {
+      if (away === value) return;
+      if (value && !openQuestionRef.current) return;
+      away = value;
+      post(value);
     };
+    // The page is open again - after a reload the old page reported leaving
+    // (pagehide), and no focus event comes on load to report the return.
+    if (document.visibilityState === "visible") post(false);
     const onVisibility = () => send(document.visibilityState === "hidden");
     const onBlur = () => send(true);
     const onFocus = () => send(false);

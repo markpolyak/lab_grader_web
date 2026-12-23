@@ -363,6 +363,25 @@ class TestSnapshots:
         assert await gen.__anext__() is None
         await gen.aclose()
 
+    async def test_sse_ping_while_others_change_the_run(self, manager):
+        # Other students' answers bump the run all the time without changing this
+        # phone's view; the phone must still hear something every ping_seconds,
+        # or it cannot tell a quiet stream from a dead one.
+        run = await manager.open("os", {}, "k5", make_quiz())
+        await manager.join(run, "alice")
+        gen = manager.snapshots(run, lambda now: run.student_snapshot("alice", now), ping_seconds=0.05)
+        assert (await gen.__anext__())["state"] == "lobby"
+
+        async def churn():
+            for _ in range(40):
+                run.bump()
+                await asyncio.sleep(0.005)
+
+        task = asyncio.get_running_loop().create_task(churn())
+        assert await asyncio.wait_for(gen.__anext__(), 0.15) is None
+        await task
+        await gen.aclose()
+
 
 # ---------------------------------------------------------------------------
 # Roster

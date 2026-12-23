@@ -255,8 +255,10 @@ Live multiple-choice quiz at the end of a lecture, scores written to the course 
   written score cell; a failed comment never fails the score (`comment_error` in the report).
   Check access with `scripts/sheets-comment-probe.py`.
 - **SSE** sends full snapshots with a version; unchanged snapshots for a viewer are skipped; a
-  stream ends when the run has ended (projector: after the write report). Load test:
-  `scripts/quiz-load-test.py`.
+  stream ends when the run has ended (projector: after the write report). A named `ping` event
+  goes to each viewer after `SSE_PING_SECONDS` (5) without an event - counted from the last thing
+  sent, not the last change; the phone reconnects after `SSE_SILENCE_MS` (12 s) of silence and
+  reports its return (`focus`, away=false) on load. Load test: `scripts/quiz-load-test.py`.
 - Admin routes use `require_course_access`; a run of another course answers 404 like an unknown one.
 
 ## Team (group) Lab Assignments

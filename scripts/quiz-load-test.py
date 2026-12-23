@@ -55,6 +55,8 @@ async def read_events(response):
         buffer += chunk
         while "\n\n" in buffer:
             event, buffer = buffer.split("\n\n", 1)
+            if "event: ping" in event.splitlines():
+                continue
             for line in event.splitlines():
                 if line.startswith("data: "):
                     yield json.loads(line[6:])

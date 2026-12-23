@@ -3001,7 +3001,9 @@ STUDENT_SESSION_MAX_AGE = int(os.getenv("STUDENT_SESSION_MAX_AGE", str(180 * 24 
 QUIZ_CODE_RE = re.compile(r"^[a-z0-9]{6}$")
 QUIZ_ID_RE = re.compile(r"^[a-z0-9-]{1,64}$")
 QUIZ_NOT_FOUND_DETAIL = "Квиз не найден или уже завершён"
-SSE_PING_SECONDS = 15.0
+# Keep-alive to each viewer after this long without an event; phones reconnect
+# after SSE_SILENCE_MS (frontend) without one
+SSE_PING_SECONDS = 5.0
 
 
 def _quiz_path(course_id: str, quiz_id: str) -> str:
@@ -3137,7 +3139,8 @@ def _sse_response(run, make) -> StreamingResponse:
     async def stream():
         async for snapshot in QUIZ_RUNS.snapshots(run, make, ping_seconds=SSE_PING_SECONDS):
             if snapshot is None:
-                yield ": ping\n\n"
+                # A named event, not a comment: the page sees it and knows the stream is alive
+                yield "event: ping\ndata: {}\n\n"
             else:
                 yield f"id: {snapshot['version']}\ndata: {json.dumps(snapshot, ensure_ascii=False)}\n\n"
 
