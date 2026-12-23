@@ -1208,22 +1208,28 @@ class QuizRunManager:
             if run.state == QUESTION and run.deadline is not None and received > run.deadline + ANSWER_GRACE_SECONDS:
                 self._expire_locked(run)
             given = {"option": option, "options": options, "value": value}
+            # Every refused answer is logged with its reason - for disputes and
+            # regrading (a number the server did not take, a tap after the deadline).
             if run.state == REVEAL and question == run.question_index:
-                self._log_answer(run, participant, question, given, received, accepted=False)
+                self._log_answer(run, participant, question, given, received, accepted=False, reason="TOO_LATE")
                 raise QuizRunError("TOO_LATE", 410, "Время на ответ вышло")
             if run.state != QUESTION or question != run.question_index:
+                self._log_answer(run, participant, question, given, received, accepted=False, reason="WRONG_QUESTION")
                 raise QuizRunError("WRONG_QUESTION", 400, "Этот вопрос сейчас не задан")
             variant = run.student_variant(question, participant.entry.login)
             shown = run.option_order(participant.entry.login, question) if variant.show is not None else None
             try:
                 stored = check_answer(variant, option=option, options=options, value=value, shown=shown)
             except AnswerError as e:
+                self._log_answer(run, participant, question, given, received, accepted=False, reason=e.code)
                 raise QuizRunError(e.code, 400, ANSWER_ERRORS[e.code]) from None
             if question in participant.answers:
+                self._log_answer(run, participant, question, given, received, accepted=False,
+                                 reason="ALREADY_ANSWERED")
                 raise QuizRunError("ALREADY_ANSWERED", 409, "Ответ на этот вопрос уже принят")
             self._close_away(run, participant, received)
             if run.answer_closed(participant, question):
-                self._log_answer(run, participant, question, given, received, accepted=False)
+                self._log_answer(run, participant, question, given, received, accepted=False, reason="AWAY_CLOSED")
                 run.bump()
                 raise QuizRunError("AWAY_CLOSED", 403,
                                    "Ответ закрыт: во время вопроса вы уходили со страницы")
@@ -1277,13 +1283,25 @@ class QuizRunManager:
         for participant in run.participants.values():
             self._close_away(run, participant, now)
 
-    def _log_answer(self, run, participant, question, given, received, accepted, correct=None, credit=None):
+    def _log_answer(self, run, participant, question, given, received, accepted, correct=None, credit=None,
+                    reason=None):
+        """
+        One `answer` line. Refused ones (`accepted: false`, `reason` - the error
+        code) are for people only: replay skips them. `question` comes from the
+        request and may be any number for a refused answer; `current` is the
+        question being asked then (-1 before the first, the last one after).
+        """
         fields = {k: v for k, v in given.items() if v is not None}
         if credit is not None:
             fields["credit"] = credit
+        if reason is not None:
+            fields["reason"] = reason
+            fields["state"] = run.state
+            fields["current"] = run.question_index
+        if isinstance(question, int) and 0 <= question < len(run.quiz.questions):
+            fields["variant"] = run.variant(question, participant.entry.login).label
         run.log.write(
-            "answer", login=participant.entry.login, question=question,
-            variant=run.variant(question, participant.entry.login).label, **fields,
+            "answer", login=participant.entry.login, question=question, **fields,
             received=received, accepted=accepted, correct=correct,
         )
 

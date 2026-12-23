@@ -1269,6 +1269,38 @@ class TestPacing:
         with pytest.raises(QuizRunError):
             await manager.end_question(run)             # not in a question any more
 
+    async def test_refused_answers_are_logged_with_reason(self, manager, clock, recorder, tmp_path):
+        # A number the server did not take, a tap after the deadline, a second
+        # answer, an answer to a question no longer asked - all in the log for
+        # regrading, none counted by replay.
+        run = await manager.open("os", {}, "k6", make_typed_quiz())
+        await manager.join(run, "alice")
+        await manager.start(run)
+        await manager.reveal_if_due(run, 0, force=True)
+        await manager.next(run)                                   # question 2 - number
+        with pytest.raises(QuizRunError):
+            await manager.answer(run, "alice", 1, value="минус 5")
+        assert await manager.answer(run, "alice", 1, value="0.667") is True
+        with pytest.raises(QuizRunError):
+            await manager.answer(run, "alice", 1, value="0.7")
+        with pytest.raises(QuizRunError):
+            await manager.answer(run, "alice", 99, value="1")     # out of range: logged, no crash
+        await manager.reveal_if_due(run, 1, force=True)
+        with pytest.raises(QuizRunError):
+            await manager.answer(run, "alice", 1, value="1")
+        await manager.next(run)
+        with pytest.raises(QuizRunError):
+            await manager.answer(run, "alice", 1, value="2")      # the next question is on
+        lines = [json.loads(l) for l in open(run.log.path, encoding="utf-8")]
+        refused = [(l["question"], l.get("value"), l["reason"], l["current"]) for l in lines
+                   if l["event"] == "answer" and l["accepted"] is False]
+        assert refused == [(1, "минус 5", "BAD_NUMBER", 1), (1, "0.7", "ALREADY_ANSWERED", 1),
+                           (99, "1", "WRONG_QUESTION", 1), (1, "1", "TOO_LATE", 1), (1, "2", "WRONG_QUESTION", 2)]
+        assert all(l["login"] == "alice" for l in lines if l["event"] == "answer")
+        restarted = QuizRunManager(recorder.read, recorder.write, log_dir=str(tmp_path / "logs"), clock=clock)
+        (recovered,) = await restarted.recover(lambda course_id: {"name": course_id, "google": {"spreadsheet": "s"}})
+        assert recovered.participants["alice"].answers == {1: "0.667"}
+
     async def test_hold(self, manager):
         run = await manager.open("os", {}, "k5", make_quiz())
         await manager.start(run)
