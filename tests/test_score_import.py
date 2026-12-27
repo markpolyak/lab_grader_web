@@ -34,11 +34,13 @@ from main import app
 
 
 class FakeWorksheet:
-    def __init__(self, title, values, fail=False):
+    def __init__(self, title, values, fail=False, spreadsheet=None):
         self.title = title
         self.values = values
         self.updates = []
         self.fail = fail
+        self.id = abs(hash(title)) % 1000
+        self.spreadsheet = spreadsheet or FakeSpreadsheet()
 
     def get_all_values(self):
         return self.values
@@ -59,9 +61,19 @@ class FakeWorksheet:
 
 
 class FakeSpreadsheet:
-    def __init__(self, *sheets, locale="ru_RU"):
+    def __init__(self, *sheets, locale="ru_RU", comment_state="ALL_SAVED"):
         self.sheets = list(sheets)
         self.locale = locale
+        self.requests = []
+        self.comment_state = comment_state
+        for sheet in self.sheets:
+            sheet.spreadsheet = self
+
+    def batch_update(self, body):
+        if isinstance(self.comment_state, Exception):
+            raise self.comment_state
+        self.requests.append(body)
+        return {"commentUpdateState": self.comment_state}
 
     def worksheets(self):
         return self.sheets
@@ -313,12 +325,62 @@ class TestWrite:
         sheets = sheets_of(a, b)
         result = plan_import(rows, sheets, 1, "К5", KEY_NAME, False, ",")
         report = write_plan(result, sheets, rows)
-        assert report == {"4431": {"written": 2, "error": None}, "4432": {"written": 0, "error": "quota"}}
+        assert report == {"4431": {"written": 2, "error": None, "comments": 0, "comment_error": None},
+                          "4432": {"written": 0, "error": "quota", "comments": 0, "comment_error": None}}
         [(data, kwargs)] = a.updates
         assert data == [{"range": "E3", "values": [["7,5"]]}, {"range": "E4", "values": [["'01.02"]]}]
         assert kwargs["raw"] is False
         assert statuses(result) == ["ok", "ok", "error"]
         assert result["summary"]["ok"] == 2 and result["summary"]["error"] == 1
+
+
+class TestComments:
+    def test_third_column_csv_with_line_breaks(self):
+        rows = parse_upload("a.csv", 'a;1;"Исходная оценка: 15\nИтог: 3,75"\nb;2;\nc;3;одна строка\n'.encode())
+        assert [(r["line"], r["key"], r["comment"]) for r in rows] == [
+            (1, "a", "Исходная оценка: 15\nИтог: 3,75"), (3, "b", None), (4, "c", "одна строка")]
+
+    def test_semicolons_and_commas_inside_a_quoted_comment(self):
+        rows = parse_upload("a.csv", 'kindaway;5,13;"списано 3 (В7, В8); штраф −2,25"\nb;1;x\n'.encode())
+        assert rows[0]["value"] == "5.13" and rows[0]["comment"] == "списано 3 (В7, В8); штраф −2,25"
+
+    def test_third_column_xlsx(self):
+        book = Workbook()
+        sheet = book.active
+        sheet.append(["Иванов Иван", 3.75, "Исходная оценка: 15\nИтог: 3,75"])
+        sheet.append(["Петров Пётр", 5])
+        data = io.BytesIO()
+        book.save(data)
+        rows = parse_upload("a.xlsx", data.getvalue())
+        assert [(r["value"], r["comment"]) for r in rows] == [("3.75", "Исходная оценка: 15\nИтог: 3,75"),
+                                                              ("5", None)]
+
+    def test_too_long_comment_is_invalid(self):
+        [row] = rows_from_pairs([(1, "a", "1", "я" * 2001)])
+        assert row["error"] == "comment_too_long"
+
+    def test_comments_only_on_written_cells(self):
+        a = group("4431", [("Иванов Иван", "", "", ""), ("Петров Пётр", "", "", "x"), ("Сидоров", "", "", "")])
+        book = FakeSpreadsheet(a)
+        rows = rows_from_pairs([(1, "Иванов Иван", "3,75", "причина"), (2, "Петров Пётр", 1, "занято"),
+                                (3, "Сидоров", 2, None)])
+        sheets = sheets_of(a)
+        result = plan_import(rows, sheets, 1, "К5", KEY_NAME, False, ",")
+        assert [r["comment"] for r in result["results"]] == ["причина", "занято", None]
+        report = write_plan(result, sheets, rows)
+        assert report["4431"] == {"written": 2, "error": None, "comments": 1, "comment_error": None}
+        assert book.requests == [{"requests": [{"insertComment": {
+            "content": "причина", "coordinate": {"sheetId": a.id, "rowIndex": 2, "columnIndex": 4}}}]}]
+
+    def test_failed_comment_keeps_the_score(self):
+        a = group("4431", [("Иванов Иван", "", "", "")])
+        FakeSpreadsheet(a, comment_state=RuntimeError("no comments"))
+        rows = rows_from_pairs([(1, "Иванов Иван", "3", "причина")])
+        sheets = sheets_of(a)
+        result = plan_import(rows, sheets, 1, "К5", KEY_NAME, False, ",")
+        report = write_plan(result, sheets, rows)
+        assert report["4431"]["written"] == 1 and report["4431"]["comment_error"] == "no comments"
+        assert statuses(result) == ["ok"] and a.values[2][4] == "3"
 
 
 # ---------------------------------------------------------------------------
@@ -379,7 +441,8 @@ class TestEndpoints:
         response = client.post("/admin/courses/os/score-import/apply", json={
             "rows": data["rows"], "column": "К5", "key": data["key"], "file_name": "a.csv"})
         assert response.status_code == 200
-        assert response.json()["sheets"] == {"4431": {"written": 1, "error": None}}
+        assert response.json()["sheets"] == {"4431": {"written": 1, "error": None, "comments": 0,
+                                                      "comment_error": None}}
         assert spreadsheet.sheets[1].values[2][4] == "4,5"
 
         [line] = (tmp_path / "logs" / "score-import" / "os.jsonl").read_text(encoding="utf-8").splitlines()
@@ -393,6 +456,18 @@ class TestEndpoints:
             "rows": data["rows"], "column": "К5", "key": "name"}).json()
         assert [r["status"] for r in again["results"]] == ["occupied", "occupied", "not_found"]
         assert again["sheets"] == {}
+
+    def test_comment_through_preview_and_apply(self, client, spreadsheet, tmp_path):
+        data = preview(client, 'Иванов Иван;4,5;"Исходная оценка: 9\nснижено"\n').json()
+        assert data["rows"][0]["comment"] == "Исходная оценка: 9\nснижено"
+        assert data["results"][0]["comment"] == "Исходная оценка: 9\nснижено"
+        response = client.post("/admin/courses/os/score-import/apply", json={
+            "rows": data["rows"], "column": "К5", "key": data["key"]})
+        assert response.json()["sheets"]["4431"]["comments"] == 1
+        [request] = spreadsheet.requests
+        assert request["requests"][0]["insertComment"]["content"] == "Исходная оценка: 9\nснижено"
+        entry = json.loads((tmp_path / "logs" / "score-import" / "os.jsonl").read_text(encoding="utf-8"))
+        assert entry["written"][0]["comment"] == "Исходная оценка: 9\nснижено"
 
     def test_logins_detected_and_overridable(self, client):
         assert preview(client, "alice;1\n").json()["key"] == "github"

@@ -479,7 +479,7 @@
   "scoreImport": {
     "title": "Scores from a file",
     "link": "Scores from a file",
-    "intro": "A file or text: the first column is a full name or a GitHub login, the second one a value (empty means 1). Only empty cells of the chosen column are written.",
+    "intro": "A file or text: the first column is a full name or a GitHub login, the second one a value (empty means 1), an optional third one a comment on the cell. Only empty cells of the chosen column are written.",
     "sourceFile": "File",
     "sourceText": "Paste text",
     "chooseFile": "Choose file",
@@ -518,7 +518,8 @@
       "sheets": "sheets: {{sheets}}",
       "formula": "formulas are not written",
       "too_long": "text too long",
-      "invalid": "unreadable"
+      "invalid": "unreadable",
+      "comment_too_long": "the comment is longer than 2000 characters"
     },
     "table": {
       "line": "Line",
@@ -526,7 +527,8 @@
       "value": "Value",
       "student": "In spreadsheet",
       "cell": "Cell",
-      "note": "Note"
+      "note": "Note",
+      "comment": "Comment"
     },
     "errors": {
       "UNSUPPORTED_FILE": ".xlsx and .csv files are supported",
@@ -537,6 +539,8 @@
       "BAD_KEY": "Unknown matching key",
       "NO_SPREADSHEET": "The course has no Google spreadsheet",
       "SHEETS_UNAVAILABLE": "Could not read the course spreadsheet, try again"
-    }
+    },
+    "commentError": "Sheet {{sheet}}: values written, comments not added ({{error}})",
+    "comments": "Comments added: {{count}}"
   }
 }

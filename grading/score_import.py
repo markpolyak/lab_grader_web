@@ -2,7 +2,8 @@
 Scores from a file into the course spreadsheet (docs/SCORE_IMPORT_PLAN.md).
 
 A teacher uploads an xlsx/csv (or pastes text): the first column is a full
-name or a GitHub login, the second one a value. Every row is matched to
+name or a GitHub login, the second one a value, an optional third one a
+comment added to the written cell. Every row is matched to
 exactly one student on the group sheets and written into the chosen column,
 only into an empty cell. Preview and writing run the same matching; writing
 re-reads the sheets, so a cell filled in between is never overwritten.
@@ -21,12 +22,12 @@ from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 
-from gspread.utils import ValueInputOption, rowcol_to_a1
+from gspread.utils import ValueInputOption, a1_to_rowcol, rowcol_to_a1
 
 from grading.bulk import normalize_full_name
 from grading.quiz_runs import parse_date_label, quiz_column
 from grading.score import format_score
-from grading.sheets_client import cell_from_grid
+from grading.sheets_client import MAX_COMMENT_LENGTH, cell_from_grid, insert_comments
 
 logger = logging.getLogger(__name__)
 
@@ -125,22 +126,48 @@ def parse_value(raw) -> tuple[str, bool, str | None]:
     return text, False, None
 
 
+def parse_comment(raw) -> tuple[str | None, str | None]:
+    r"""
+    The comment cell -> (text or None, error). Line breaks are kept.
+
+    Examples:
+        >>> parse_comment(None)
+        (None, None)
+        >>> parse_comment("  Исходная оценка: 15\r\nИтог: 3,75 ")
+        ('Исходная оценка: 15\nИтог: 3,75', None)
+        >>> parse_comment("я" * 2001)[1]
+        'comment_too_long'
+    """
+    if raw is None:
+        return None, None
+    if isinstance(raw, float) and raw.is_integer():
+        raw = int(raw)
+    text = _INVISIBLE_RE.sub("", str(raw)).replace("\r\n", "\n").replace("\r", "\n").strip()
+    if not text:
+        return None, None
+    if len(text) > MAX_COMMENT_LENGTH:
+        return text[:MAX_COMMENT_LENGTH], "comment_too_long"
+    return text, None
+
+
 def rows_from_pairs(pairs) -> list[dict]:
     """
-    (line, key, raw value) -> file rows. Rows with an empty key are dropped.
+    (line, key, raw value[, comment]) -> file rows. Rows with an empty key are dropped.
 
     Used both for a parsed file and for the rows `apply` receives back from the
     frontend - the request body is not trusted, so everything is re-checked.
     """
     rows = []
-    for line, key, raw in pairs:
+    for line, key, raw, *rest in pairs:
         key = _INVISIBLE_RE.sub("", "" if key is None else str(key)).strip()
         if not key:
             continue
         value, number, error = parse_value(raw)
         if error is None and len(key) > MAX_KEY_LENGTH:
             key, error = key[:MAX_KEY_LENGTH], "too_long"
-        rows.append({"line": int(line), "key": key, "value": value, "number": number, "error": error})
+        comment, comment_error = parse_comment(rest[0] if rest else None)
+        rows.append({"line": int(line), "key": key, "value": value, "number": number,
+                     "error": error or comment_error, "comment": comment})
         if len(rows) > MAX_ROWS:
             raise ScoreImportError("TOO_MANY_ROWS", f"В файле больше {MAX_ROWS} строк")
     if not rows:
@@ -160,18 +187,18 @@ def _xlsx_pairs(data: bytes):
         raise ScoreImportError("UNSUPPORTED_FILE", "Файл не читается как xlsx") from e
     try:
         rows = zip(
-            values.worksheets[0].iter_rows(max_col=2, values_only=True),
-            formulas.worksheets[0].iter_rows(max_col=2, values_only=True),
+            values.worksheets[0].iter_rows(max_col=3, values_only=True),
+            formulas.worksheets[0].iter_rows(max_col=3, values_only=True),
         )
         for line, (row, source) in enumerate(rows, start=1):
             if line > MAX_ROWS * 5:  # a sheet of blank formatted rows
                 break
-            cells = list(row) + [None, None]
-            source = list(source) + [None, None]
-            for i in (0, 1):
+            cells = list(row) + [None] * 3
+            source = list(source) + [None] * 3
+            for i in (0, 1, 2):
                 if cells[i] is None and isinstance(source[i], str) and source[i].startswith("="):
                     cells[i] = source[i]
-            yield line, cells[0], cells[1]
+            yield line, cells[0], cells[1], cells[2]
     finally:
         values.close()
         formulas.close()
@@ -192,9 +219,14 @@ def _text_pairs(text: str):
     except csv.Error:
         first = lines[0] if lines else ""
         delimiter = next((d for d in ("\t", ";", ",") if d in first), "\t")
-    for line, cells in enumerate(csv.reader(lines, delimiter=delimiter), start=1):
-        cells = cells + [None, None]
-        yield line, cells[0], cells[1]
+    # A quoted cell may hold line breaks (a multi-line comment): read the text,
+    # not the split lines, and number a row by the line it starts on.
+    reader = csv.reader(io.StringIO(text, newline=""), delimiter=delimiter)
+    start = 1
+    for cells in reader:
+        line, start = start, reader.line_num + 1
+        cells = cells + [None] * 3
+        yield line, cells[0], cells[1], cells[2]
 
 
 def parse_upload(filename: str, data: bytes) -> list[dict]:
@@ -360,7 +392,8 @@ def plan_import(rows: list[dict], sheets: list[Sheet], name_column: int, column:
     results = []
     for row in rows:
         result = {"line": row["line"], "key": row["key"], "value": row["value"],
-                  "display": format_score(row["value"], separator) if row["number"] else row["value"]}
+                  "display": format_score(row["value"], separator) if row["number"] else row["value"],
+                  "comment": row.get("comment")}
         results.append(result)
         if row["error"]:
             result.update(status=INVALID, error=row["error"])
@@ -421,10 +454,13 @@ def _summary(results: list[dict]) -> dict:
 def write_plan(plan: dict, sheets: list[Sheet], rows: list[dict]) -> dict:
     """
     Write the `ok` rows of a fresh plan: one `batch_update` per sheet. A failed
-    sheet marks its rows `error` and does not stop the others.
+    sheet marks its rows `error` and does not stop the others. Then the
+    comments of the written rows, one more request per sheet; a failed comment
+    never fails the score.
 
     Returns:
-        sheet title -> {"written": n, "error": str | None}
+        sheet title -> {"written": n, "error": str | None, "comments": n,
+                        "comment_error": str | None}
     """
     by_line = {row["line"]: row for row in rows}
     by_title = {sheet.title: sheet for sheet in sheets}
@@ -445,12 +481,22 @@ def write_plan(plan: dict, sheets: list[Sheet], rows: list[dict]) -> dict:
             by_title[title].worksheet.batch_update(
                 data, raw=False, value_input_option=ValueInputOption.user_entered
             )
-            report[title] = {"written": len(data), "error": None}
+            report[title] = {"written": len(data), "error": None, "comments": 0, "comment_error": None}
         except Exception as e:  # one broken sheet must not lose the others
             logger.exception(f"Score import: writing to sheet '{title}' failed")
-            report[title] = {"written": 0, "error": str(e)}
+            report[title] = {"written": 0, "error": str(e), "comments": 0, "comment_error": None}
             for result in results:
                 result["status"] = WRITE_ERROR
+            continue
+        notes = [(*a1_to_rowcol(r["cell"]), r["comment"]) for r in results if r.get("comment")]
+        if notes:
+            worksheet = by_title[title].worksheet
+            try:
+                insert_comments(worksheet.spreadsheet, worksheet.id, notes)
+                report[title]["comments"] = len(notes)
+            except Exception as e:
+                logger.warning(f"Score import: comments on sheet '{title}' not saved: {e}")
+                report[title]["comment_error"] = str(e)
     plan["summary"] = _summary(plan["results"])
     return report
 

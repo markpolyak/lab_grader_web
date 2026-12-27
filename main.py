@@ -3695,7 +3695,7 @@ async def admin_score_import_preview(
     except ScoreImportError as e:
         _score_import_error(e)
     return {
-        "rows": [{"line": r["line"], "key": r["key"], "value": r["value"]} for r in rows],
+        "rows": [{"line": r["line"], "key": r["key"], "value": r["value"], "comment": r["comment"]} for r in rows],
         "key": key,
         "detected_key": detected,
         **plan,
@@ -3706,6 +3706,7 @@ class ScoreImportRow(BaseModel):
     line: int
     key: str
     value: str
+    comment: str | None = None
 
 
 class ScoreImportApply(BaseModel):
@@ -3733,13 +3734,13 @@ async def admin_score_import_apply(
     """Write; the request's rows are checked again like a file (§8)."""
     course_info = get_course_by_id(course_id)
     try:
-        rows = rows_from_pairs((r.line, r.key, r.value) for r in body.rows)
+        rows = rows_from_pairs((r.line, r.key, r.value, r.comment) for r in body.rows)
         plan = await asyncio.to_thread(_apply_score_import, course_info, rows, body)
     except ScoreImportError as e:
         _score_import_error(e)
     written = [
         {"sheet": r["sheet"], "cell": r["cell"], "name": r.get("name", ""), "login": r.get("login", ""),
-         "value": r["display"]}
+         "value": r["display"], **({"comment": r["comment"]} if r.get("comment") else {})}
         for r in plan["results"] if r["status"] == "ok"
     ]
     append_journal(LOG_DIR, course_id, {

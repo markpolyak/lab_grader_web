@@ -482,7 +482,7 @@
   "scoreImport": {
     "title": "从文件导入分数",
     "link": "从文件导入分数",
-    "intro": "文件或文本：第一列为姓名或 GitHub 用户名，第二列为数值（为空则记为 1）。只写入所选列中的空单元格。",
+    "intro": "文件或文本：第一列为姓名或 GitHub 用户名，第二列为数值（为空则记为 1），第三列（可选）为单元格批注。只写入所选列中的空单元格。",
     "sourceFile": "文件",
     "sourceText": "粘贴文本",
     "chooseFile": "选择文件",
@@ -521,7 +521,8 @@
       "sheets": "工作表：{{sheets}}",
       "formula": "不写入公式",
       "too_long": "文本过长",
-      "invalid": "无法读取"
+      "invalid": "无法读取",
+      "comment_too_long": "批注超过 2000 个字符"
     },
     "table": {
       "line": "行",
@@ -529,7 +530,8 @@
       "value": "数值",
       "student": "表格中",
       "cell": "单元格",
-      "note": "备注"
+      "note": "备注",
+      "comment": "批注"
     },
     "errors": {
       "UNSUPPORTED_FILE": "仅支持 .xlsx 和 .csv 文件",
@@ -540,6 +542,8 @@
       "BAD_KEY": "未知的匹配方式",
       "NO_SPREADSHEET": "课程未设置 Google 表格",
       "SHEETS_UNAVAILABLE": "无法读取课程表格，请重试"
-    }
+    },
+    "commentError": "工作表 {{sheet}}：数值已写入，批注未添加（{{error}}）",
+    "comments": "已添加批注：{{count}}"
   }
 }

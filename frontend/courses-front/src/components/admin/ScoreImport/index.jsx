@@ -137,6 +137,8 @@ export const ScoreImport = () => {
     return "";
   };
 
+  const hasComments = !!shown && shown.results.some((r) => r.comment);
+
   const rowsTable = (rows) => (
     <TableWrapper>
       <Table size="small">
@@ -147,6 +149,7 @@ export const ScoreImport = () => {
             <TableCell>{t("scoreImport.table.value")}</TableCell>
             <TableCell>{t("scoreImport.table.student")}</TableCell>
             <TableCell>{t("scoreImport.table.cell")}</TableCell>
+            {hasComments && <TableCell>{t("scoreImport.table.comment")}</TableCell>}
             <TableCell>{t("scoreImport.table.note")}</TableCell>
           </TableRow>
         </TableHead>
@@ -161,6 +164,9 @@ export const ScoreImport = () => {
                 {r.login && <span style={{ color: "#777" }}> ({r.login})</span>}
               </TableCell>
               <TableCell style={{ whiteSpace: "nowrap" }}>{r.sheet && `${r.sheet}!${r.cell || ""}`}</TableCell>
+              {hasComments && (
+                <TableCell style={{ whiteSpace: "pre-line", minWidth: 240, fontSize: 13 }}>{r.comment || ""}</TableCell>
+              )}
               <TableCell>{note(r)}</TableCell>
             </TableRow>
           ))}
@@ -171,6 +177,8 @@ export const ScoreImport = () => {
 
   const ready = column && (source === "file" ? !!file : text.trim() !== "");
   const sheetErrors = report ? Object.entries(report.sheets || {}).filter(([, s]) => s.error) : [];
+  const commentErrors = report ? Object.entries(report.sheets || {}).filter(([, s]) => s.comment_error) : [];
+  const commentsAdded = report ? Object.values(report.sheets || {}).reduce((n, s) => n + (s.comments || 0), 0) : 0;
 
   return (
     <Container>
@@ -305,6 +313,16 @@ export const ScoreImport = () => {
                 {t("scoreImport.sheetError", { sheet: title, error: s.error })}
               </Alert>
             ))}
+            {commentErrors.map(([title, s]) => (
+              <Alert key={`c-${title}`} severity="warning" style={{ marginBottom: 12 }}>
+                {t("scoreImport.commentError", { sheet: title, error: s.comment_error })}
+              </Alert>
+            ))}
+            {commentsAdded > 0 && (
+              <Alert severity="success" style={{ marginBottom: 12 }}>
+                {t("scoreImport.comments", { count: commentsAdded })}
+              </Alert>
+            )}
 
             {groups.map((g) => (
               <details key={g.status} open={g.status === "ok"} style={{ marginBottom: 16 }}>

@@ -42,7 +42,7 @@ from grading.quiz import (
     student_score,
 )
 from grading.score import format_score
-from grading.sheets_client import cell_from_grid
+from grading.sheets_client import cell_from_grid, insert_comments
 
 logger = logging.getLogger(__name__)
 
@@ -259,26 +259,12 @@ def write_scores(spreadsheet, short_name: str, scores: dict[str, list[tuple[Rost
         notes = [(e, comments[e.login]) for e, _ in updates if comments.get(e.login)]
         if notes:
             try:
-                _insert_comments(spreadsheet, worksheet.id, col, notes)
+                insert_comments(spreadsheet, worksheet.id, [(e.row, col, text) for e, text in notes])
                 result["comments"] = len(notes)
             except Exception as e:
                 logger.warning(f"Quiz: comments on sheet '{group}' not saved: {e}")
                 result["comment_error"] = str(e)
     return report
-
-
-def _insert_comments(spreadsheet, sheet_id: int, col: int, notes: list[tuple[RosterEntry, str]]) -> None:
-    """Comment threads (Sheets API `insertComment`) on the score cells, one batch."""
-    response = spreadsheet.batch_update({"requests": [
-        {"insertComment": {
-            "content": text[:2000],
-            "coordinate": {"sheetId": sheet_id, "rowIndex": entry.row - 1, "columnIndex": col - 1},
-        }}
-        for entry, text in notes
-    ]})
-    state = (response or {}).get("commentUpdateState")
-    if state not in (None, "ALL_SAVED", "NO_UPDATES_REQUESTED"):
-        raise RuntimeError(f"commentUpdateState={state}")
 
 
 def away_comment(run: "QuizRun", participant: "Participant") -> str | None:
