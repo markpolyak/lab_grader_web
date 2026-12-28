@@ -27,8 +27,11 @@ export const AdminLogin = () => {
     ? t(`adminAuth.errors.${KNOWN_ERRORS.includes(oauthError) ? oauthError : "oauth_failed"}`)
     : "";
 
+  // next проходит через GitHub в подписанном state: после входа - обратно
+  // на страницу, с которой отправили на вход (например, очередь).
   const handleGithubLogin = () => {
-    window.location.href = GITHUB_LOGIN_URL;
+    const next = safeAdminNext(searchParams.get("next"));
+    window.location.href = `${GITHUB_LOGIN_URL}?${new URLSearchParams({ next })}`;
   };
 
   const handleSubmit = async (e) => {

@@ -240,6 +240,10 @@ test("readCallback разбирает возврат из входа через 
   assert.deepEqual(readCallback(new URLSearchParams("status=error")), { status: "error", reason: "unknown" });
   assert.deepEqual(readCallback(new URLSearchParams("status=ok&lab=3")), { status: "ok", reason: null });
   assert.equal(readCallback(new URLSearchParams("lab=3")), null);
+  assert.deepEqual(readCallback(new URLSearchParams("lab=3&login_error=access_denied")), {
+    status: "error",
+    reason: "access_denied",
+  });
 });
 
 test("shouldOfferQueue: только прошедшая и ещё не защищённая работа", () => {
@@ -406,6 +410,11 @@ test("actionErrorAfterPoll: отказ сервера остаётся до сл
 
 
 // --- Вход и список работ ---
+
+test("canBeginLogin: вошедшему, которого нет в таблице, вход не предлагается", () => {
+  assert.equal(canBeginLogin({ viewer: null, signed_in_as: "mallory", viewer_error: "STUDENT_NOT_FOUND" }, null), false);
+  assert.equal(canBeginLogin({ viewer: null }, null), true);
+});
 
 test("canBeginLogin: вход доступен, даже если анонимный опрос упал", () => {
   assert.equal(canBeginLogin(null, "rate_limit"), true);

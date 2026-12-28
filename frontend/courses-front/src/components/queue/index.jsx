@@ -89,6 +89,7 @@ function StudentQueue({ courseId }) {
         const next = new URLSearchParams(current);
         next.delete("status");
         next.delete("reason");
+        next.delete("login_error");
         return next;
       },
       { replace: true }
@@ -308,6 +309,16 @@ function StudentQueue({ courseId }) {
             )}
 
             {!data.viewer && showLogin && loginBlock}
+
+            {!data.viewer && data.signed_in_as && (
+              <ErrorPanel role="alert">
+                <strong>{t("queue.viewerError.title", { login: data.signed_in_as })}</strong>
+                <span>{t(errorKey(data.viewer_error))}</span>
+                <LinkButton type="button" onClick={handleLogout} disabled={Boolean(busy)}>
+                  {t("queue.viewerError.switch")}
+                </LinkButton>
+              </ErrorPanel>
+            )}
 
             {/* Сначала своя запись или форма записи, потом «кто я»: на
                 телефоне главное действие видно без прокрутки. */}

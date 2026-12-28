@@ -560,6 +560,10 @@
     "today": "今天，{{date}}",
     "loading": "正在加载队列…",
     "errorTitle": "操作失败",
+    "viewerError": {
+      "title": "已登录为 {{login}}",
+      "switch": "退出登录"
+    },
     "loginFailed": "登录失败",
     "retry": "重试",
     "connectionLost": "无法刷新队列：{{reason}} 当前显示的是最后一次获取的数据。",

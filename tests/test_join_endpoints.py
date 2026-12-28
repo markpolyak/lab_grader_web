@@ -24,6 +24,7 @@ from fastapi import HTTPException
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import main as main_module
+from tests.student_helpers import adopt_cookies, student_session_request
 
 
 @pytest.fixture(autouse=True)
@@ -157,8 +158,12 @@ class TestJoinStart:
 
 
 def _get_state(mock_request):
-    """Do a real /start call to obtain a validly signed state param."""
+    """
+    Do a real /start call to obtain a validly signed state param; the request
+    then carries the nonce cookie, as the same browser would on the callback.
+    """
     resp = main_module.join_lab_start(mock_request, "test-course", "1")
+    adopt_cookies(mock_request, resp)
     return qs(resp.headers["location"])["state"][0]
 
 
@@ -410,14 +415,14 @@ class TestJoinCallback:
         assert params["status"] == ["authenticated"]
         assert generate_call.call_count == 0
 
-        cookie = resp.headers["set-cookie"]
-        assert "join_session=" in cookie
+        cookie = next(
+            v for k, v in resp.headers.items() if k == "set-cookie" and v.startswith("student_session=")
+        )
         assert "HttpOnly" in cookie
         assert "SameSite=lax" in cookie.replace("samesite", "SameSite")
         # Path=/: за прокси API живёт под /api/v1/join/..., а не под /join/...
         assert "Path=/;" in cookie or cookie.endswith("Path=/")
-        assert f"Max-Age={main_module.JOIN_SESSION_MAX_AGE}" in cookie
-        assert main_module.JOIN_SESSION_MAX_AGE == 1800
+        assert f"Max-Age={main_module.STUDENT_SESSION_MAX_AGE}" in cookie
 
     @responses.activate
     def test_student_access_token_is_never_exposed_in_redirect(self, mock_request, mock_get_course_by_id):
@@ -445,7 +450,7 @@ class TestJoinCallback:
         assert "gho_super_secret_token" not in resp.headers["location"]
 
 
-class TestJoinSession:
+class TestStudentSession:
     """The signed cookie carrying the confirmed username (§6 of the team plan)."""
 
     def _request_with_cookie(self, cookie_value):
@@ -453,7 +458,7 @@ class TestJoinSession:
 
         headers = []
         if cookie_value is not None:
-            headers.append((b"cookie", f"join_session={cookie_value}".encode()))
+            headers.append((b"cookie", f"student_session={cookie_value}".encode()))
         scope = {
             "type": "http", "method": "GET", "path": "/join",
             "headers": headers, "client": ("127.0.0.1", 12345),
@@ -461,45 +466,27 @@ class TestJoinSession:
         return Request(scope, lambda: None)
 
     def test_round_trip(self):
-        cookie = main_module._build_join_session("student1", "test-course", "1")
-        request = self._request_with_cookie(cookie)
-
-        assert main_module.require_join_session(request, "test-course", "1") == "student1"
+        cookie = main_module._build_student_session("student1")
+        assert main_module.require_student_session(self._request_with_cookie(cookie)) == "student1"
 
     def test_missing_cookie_is_401(self):
         with pytest.raises(HTTPException) as exc_info:
-            main_module.require_join_session(self._request_with_cookie(None), "test-course", "1")
+            main_module.require_student_session(self._request_with_cookie(None))
         assert exc_info.value.status_code == 401
         assert exc_info.value.detail == "SESSION_REQUIRED"
 
     def test_forged_cookie_is_401(self):
-        request = self._request_with_cookie("not-a-signed-value")
         with pytest.raises(HTTPException) as exc_info:
-            main_module.require_join_session(request, "test-course", "1")
+            main_module.require_student_session(self._request_with_cookie("not-a-signed-value"))
         assert exc_info.value.status_code == 401
 
     def test_expired_cookie_is_401(self):
-        backdated = time.time() - (main_module.JOIN_SESSION_MAX_AGE + 10)
+        backdated = time.time() - (main_module.STUDENT_SESSION_MAX_AGE + 10)
         with patch("itsdangerous.timed.time.time", return_value=backdated):
-            cookie = main_module._build_join_session("student1", "test-course", "1")
+            cookie = main_module._build_student_session("student1")
 
         with pytest.raises(HTTPException) as exc_info:
-            main_module.require_join_session(self._request_with_cookie(cookie), "test-course", "1")
-        assert exc_info.value.status_code == 401
-
-    def test_cookie_of_another_lab_is_rejected(self):
-        """A session obtained for one lab must not act on another."""
-        cookie = main_module._build_join_session("student1", "test-course", "2")
-
-        with pytest.raises(HTTPException) as exc_info:
-            main_module.require_join_session(self._request_with_cookie(cookie), "test-course", "1")
-        assert exc_info.value.status_code == 401
-
-    def test_cookie_of_another_course_is_rejected(self):
-        cookie = main_module._build_join_session("student1", "other-course", "1")
-
-        with pytest.raises(HTTPException) as exc_info:
-            main_module.require_join_session(self._request_with_cookie(cookie), "test-course", "1")
+            main_module.require_student_session(self._request_with_cookie(cookie))
         assert exc_info.value.status_code == 401
 
 
@@ -521,18 +508,8 @@ def clean_teams_state():
 
 
 def _session_request(username="student1", course_id="test-course", lab_id="1"):
-    """A Request carrying a valid join_session cookie."""
-    from starlette.requests import Request
-
-    cookie = main_module._build_join_session(username, course_id, lab_id)
-    scope = {
-        "type": "http", "method": "GET", "path": "/join",
-        "headers": [(b"cookie", f"join_session={cookie}".encode())],
-        "client": ("127.0.0.1", 12345),
-    }
-    request = Request(scope, lambda: None)
-    request.state.view_rate_limit = None
-    return request
+    """A Request carrying a valid student_session cookie."""
+    return student_session_request(username)
 
 
 
@@ -721,13 +698,15 @@ class TestJoinLabTeams:
         assert exc_info.value.status_code == 401
         assert exc_info.value.detail == "SESSION_REQUIRED"
 
-    def test_session_of_another_lab_returns_401(self, team_course_config):
-        request = _session_request(lab_id="2")
+    def test_signed_in_student_skips_github(self, team_course_config):
+        """One sign-in for every page: /start of a team lab goes straight to the team choice."""
+        request = _session_request("dave")
         with patch("main.get_course_by_id", return_value=team_course_config):
-            with pytest.raises(HTTPException) as exc_info:
-                main_module.join_lab_teams(request, "test-course", "1")
-
-        assert exc_info.value.status_code == 401
+            resp = main_module.join_lab_start(request, "test-course", "1")
+        params = qs(resp.headers["location"])
+        assert urlparse(resp.headers["location"]).netloc == "front.example.com"
+        assert params["status"] == ["authenticated"]
+        assert params["username"] == ["dave"]
 
     def test_individual_lab_returns_not_a_team_lab(self, join_course_config):
         with patch("main.get_course_by_id", return_value=join_course_config):
@@ -1234,6 +1213,7 @@ class TestSecretJoinStart:
                 main_module.signer.unsign(params["state"][0]).decode("ascii").encode("ascii")
             )
         )
+        payload.pop("nonce")
         assert payload == {"course_id": "test-course", "lab_id": "7"}
         assert "j/" not in params["state"][0]
         assert resp.headers["referrer-policy"] == "no-referrer"
@@ -1259,6 +1239,7 @@ class TestSecretJoinStart:
 def _secret_state(mock_request, config):
     """Реальный state из /j/{token}/start - подписанный, как у настоящего запроса."""
     resp = main_module.secret_join_start(mock_request, token_of(config))
+    adopt_cookies(mock_request, resp)
     return qs(resp.headers["location"])["state"][0]
 
 

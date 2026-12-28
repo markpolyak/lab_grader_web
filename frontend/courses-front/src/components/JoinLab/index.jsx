@@ -133,7 +133,7 @@ export function JoinLab() {
 
   const reloadTeams = useCallback(() => {
     // Признак «студент авторизован» - успешный ответ этого запроса: cookie
-    // join_session помечена HttpOnly и странице не видна, зато переживает
+    // student_session помечена HttpOnly и странице не видна, зато переживает
     // перезагрузку, в отличие от query-параметра status=authenticated.
     return fetchJoinTeams(courseId, labId)
       .then((data) => {

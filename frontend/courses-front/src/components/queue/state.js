@@ -2,7 +2,7 @@
 // Ответ backend - GET /courses/{id}/queue в main.py (_student_state).
 
 // Коды ошибок backend (QueueError и HTTPException в main.py), причины
-// неудачного входа из _queue_oauth_callback и коды, которые выводит src/api/queue.js.
+// неудачного входа (?login_error=, ?reason=) и коды, которые выводит src/api/queue.js.
 // Для каждого есть перевод queue.errors.<CODE> во всех трёх языках.
 export const QUEUE_ERROR_CODES = [
   "SESSION_REQUIRED",
@@ -303,6 +303,8 @@ const LOGIN_USELESS_CODES = new Set([...STOP_POLLING_CODES, "QUEUE_MISCONFIGURED
  */
 export function canBeginLogin(state, pollError) {
   if (LOGIN_USELESS_CODES.has(pollError)) return false;
+  // Вошёл, но таблица его не знает: повторный вход ничего не изменит.
+  if (state && state.signed_in_as) return false;
   if (state) return !state.viewer;
   return Boolean(pollError);
 }
@@ -398,8 +400,11 @@ export function lastResultToShow(state) {
   return state.my_last_result || null;
 }
 
-// Результат входа из адреса возврата /join/callback: ?status=ok|error&reason=CODE.
+// Результат входа из адреса возврата: ?status=error&reason=CODE (очередь
+// курса не работает) или ?login_error=CODE (вход через GitHub не удался).
 export function readCallback(searchParams) {
+  const loginError = searchParams.get("login_error");
+  if (loginError) return { status: "error", reason: loginError };
   const status = searchParams.get("status");
   if (status === "error") {
     return { status, reason: searchParams.get("reason") || "unknown" };

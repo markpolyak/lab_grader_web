@@ -8,6 +8,8 @@ export const ERROR_TRANSLATION_KEYS = {
   oauth_exchange_failed: "join.errors.oauthFailed",
   oauth_not_configured: "join.errors.oauthNotConfigured",
   invalid_state: "join.errors.oauthStateExpired",
+  // state выдан другому браузеру или cookie входа истекла - начать заново
+  state_mismatch: "join.errors.oauthStateExpired",
   config: "join.errors.notConfigured",
   provision_failed: "join.errors.unknown",
 
@@ -143,7 +145,7 @@ export function validateTeamForm(title, description) {
  * Экран, который видит студент (§5 плана командных лаб).
  *
  * Признак «студент авторизован» - не query-параметр, а успешно полученный
- * список команд: cookie join_session помечена HttpOnly и странице не видна,
+ * список команд: cookie student_session помечена HttpOnly и странице не видна,
  * зато переживает перезагрузку, поэтому источником истины должен быть ответ
  * backend, а не адресная строка.
  */

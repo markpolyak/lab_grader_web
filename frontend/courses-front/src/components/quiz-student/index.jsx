@@ -45,7 +45,9 @@ export const QuizStudent = () => {
 
   const [info, setInfo] = useState(null);       // GET /quiz/{code}
   const [snapshot, setSnapshot] = useState(null); // SSE
-  const [error, setError] = useState(searchParams.get("error") ? "oauth_failed" : null);
+  const [error, setError] = useState(
+    searchParams.get("error") || searchParams.get("login_error") ? "oauth_failed" : null
+  );
   const [notInCourse, setNotInCourse] = useState(false);
   const [offline, setOffline] = useState(false);
   const [pending, setPending] = useState(false);

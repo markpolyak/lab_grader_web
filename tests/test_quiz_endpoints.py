@@ -716,18 +716,26 @@ class TestRunsHttp:
 
 
 class TestStudentSignIn:
-    def test_start_puts_student_purpose_and_code_in_state(self, client, monkeypatch):
+    def test_start_puts_student_purpose_and_return_page_in_state(self, client, monkeypatch):
         monkeypatch.setattr(main_module, "GITHUB_OAUTH_CLIENT_ID", "id")
         monkeypatch.setattr(main_module, "GITHUB_OAUTH_CLIENT_SECRET", "secret")
         response = client.get("/quiz/login/start", params={"code": "abc234"}, follow_redirects=False)
         state = parse_qs(urlparse(response.headers["location"]).query)["state"][0]
-        assert main_module._parse_oauth_state(state) == ("student", {"code": "abc234"})
+        purpose, payload = main_module._parse_oauth_state(state)
+        assert (purpose, payload["next"]) == ("student", "/q/abc234")
+        assert response.cookies.get("oauth_nonce") == payload["nonce"]
+
+    def test_signed_in_student_skips_github(self, client):
+        as_student(client, "alice")
+        response = client.get("/quiz/login/start", params={"code": "abc234"}, follow_redirects=False)
+        assert response.headers["location"] == "http://front/q/abc234"
 
     def test_callback_sets_long_session(self, client, monkeypatch):
         monkeypatch.setattr(main_module, "GITHUB_OAUTH_CLIENT_ID", "id")
         monkeypatch.setattr(main_module, "GITHUB_OAUTH_CLIENT_SECRET", "secret")
         monkeypatch.setattr(main_module, "_exchange_code_for_username", lambda code, uri: "Alice")
-        state = main_module._build_oauth_state("student", code="abc234")
+        state = main_module._build_oauth_state("student", next="/q/abc234", nonce="n1")
+        client.cookies.set("oauth_nonce", "n1")
         response = client.get("/join/callback", params={"code": "c", "state": state}, follow_redirects=False)
         assert response.headers["location"] == "http://front/q/abc234"
         cookie = response.headers["set-cookie"]
@@ -740,9 +748,10 @@ class TestStudentSignIn:
         monkeypatch.setattr(main_module, "GITHUB_OAUTH_CLIENT_ID", "id")
         monkeypatch.setattr(main_module, "GITHUB_OAUTH_CLIENT_SECRET", "secret")
         monkeypatch.setattr(main_module, "_exchange_code_for_username", lambda code, uri: None)
-        state = main_module._build_oauth_state("student", code="abc234")
+        state = main_module._build_oauth_state("student", next="/q/abc234", nonce="n1")
+        client.cookies.set("oauth_nonce", "n1")
         response = client.get("/join/callback", params={"code": "c", "state": state}, follow_redirects=False)
-        assert response.headers["location"] == "http://front/q/abc234?error=oauth_failed"
+        assert response.headers["location"] == "http://front/q/abc234?login_error=oauth_exchange_failed"
 
     def test_rate_limit_key_is_the_login(self):
         def request_with(cookies):

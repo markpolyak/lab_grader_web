@@ -217,9 +217,9 @@ Live multiple-choice quiz at the end of a lecture, scores written to the course 
   and the projector shows per-variant stats instead of the text.
 - **All quiz endpoints are `async def`**; Sheets and the store are called via `asyncio.to_thread`
   (roster read on open / re-read for an unknown login after 60 s; score writing after finish).
-- **Student identity** - `student_session` cookie (signed JSON `{"login"}`, 180 days), issued by
-  `/join/callback` for a `state` with `purpose: "student"`. Never from the body or query.
-  Rate limits for join/answer are keyed by that login (`student_rate_key`) - a lecture hall is one NAT.
+- **Student identity** - the shared `student_session` cookie (see Student Sign-in below). Never from
+  the body or query. Rate limits for join/answer are keyed by that login (`student_rate_key`) - a
+  lecture hall is one NAT.
 - **In the room only** (`in_room`, chosen per run at opening; incompatible with
   `variants-per-student`): the student snapshot has no question text (options still shuffled per
   student), the projector shows options only at reveal; joining closes after question 1 (the QR
@@ -276,6 +276,29 @@ Live multiple-choice quiz at the end of a lecture, scores written to the course 
   reports its return (`focus`, away=false) on load. Load test: `scripts/quiz-load-test.py`.
 - Admin routes use `require_course_access`; a run of another course answers 404 like an unknown one.
 
+## Student Sign-in
+
+One GitHub sign-in for every student page - quizzes, the defense queue, `/join` and team labs, the
+grading form:
+
+- **`student_session`** cookie (signed JSON `{"login"}`, `STUDENT_SESSION_MAX_AGE`, 180 days by
+  default), read by `student_login(request)`. Issued by `/join/callback` for every student sign-in:
+  `GET /student/login?next=<frontend path>` (`purpose: "student"`), `/join/.../start` and
+  `/j/{token}/start` (`purpose: "join"`); `/quiz/login/start` and `/courses/{id}/queue/login` are
+  thin wrappers around `/student/login`. A signed-in student never goes to GitHub again: the
+  `/start` endpoints provision at once (`_complete_join`).
+- **Nonce**: every OAuth start (student, join, admin) goes through `_github_authorize_redirect`,
+  which puts a nonce into the signed `state` and into the `oauth_nonce` cookie; the callback
+  refuses a state whose nonce is not the browser's (login CSRF), without exchanging the code.
+- **`next`** is a local frontend path only (`_safe_frontend_path`: no `//host`, no backslash, no
+  control characters); errors come back as `?login_error=<code>`. The admin sign-in carries `next`
+  the same way (`_safe_admin_next`, `/admin/...` only).
+- `GET /student/session` - `{"login"}`; `POST /student/logout` - drops the cookie (Origin checked).
+- **Grading form**: `GET /courses/{c}/groups/{g}/me` says whether the signed-in login is already in
+  this group's GitHub column (`registered`, `name`; read through the queue's cached roster). Then
+  `POST .../grade` with an empty body grades the session's login; `register` takes the login from
+  the session and ignores the body's `github`. Without a session both work as before.
+
 ## Team (group) Lab Assignments
 
 Labs with a `team` section in their config are done by teams: one repository per team, shared by
@@ -288,9 +311,9 @@ its members (see `docs/TEAM_ASSIGNMENTS_PLAN.md` for the full design and
   reads GitHub, caches the result for 30 s and mutates under a per-lab lock (single-worker backend
   required, like `propagate.py`/`bulk.py`). Mutations re-read with `fresh=True` inside the lock.
 - **Username only from the cookie.** The team endpoints take the student's GitHub login from the
-  signed `join_session` cookie (`require_join_session` in `main.py`) and never from the body, query
-  or path - anything else hands out access to a private repo under someone else's login. The
-  callback issues that cookie for a team lab instead of creating a repository.
+  shared `student_session` cookie (`require_student_session` in `main.py`) and never from the body,
+  query or path - anything else hands out access to a private repo under someone else's login. For a
+  team lab the sign-in creates no repository; the student picks a team next.
 - **`provision(access_username=...)`** separates the repo suffix (a team slug) from the student who
   gets access; omitting it keeps the individual-lab behaviour untouched.
 - **Grading**: `evaluate_student(..., repo_name=...)` grades the team's repository. It is called
@@ -345,12 +368,12 @@ teacher-facing instructions in `docs/PROJECT_DESCRIPTION.md`, and the ADRs in
 - **Never writes to Google Sheets.** The queue only orders defenses, grades stay the teacher's.
   `grading/queue_roster.py` only reads the sheet (3 reads per refresh, 60 s cache); polling
   `GET /courses/{id}/queue` touches neither Sheets nor GitHub.
-- **Login only from the cookie.** Student endpoints take the GitHub login from the signed
-  `queue_session_{course_id}` cookie (`require_queue_session` in `main.py`), issued by the shared
-  `/join/callback`, and never from the body, query or path. The entry's group comes from the sheet.
-  Per-course cookie names come from `_course_cookie_name`: an id outside `[A-Za-z0-9_.-]` becomes
-  `queue_session~<base64url of the id>`, so two Cyrillic ids never share a cookie. The OAuth nonce
-  cookie is per course too (`queue_oauth_{course_id}`), so two sign-ins in two tabs do not clash.
+- **Login only from the cookie.** Student endpoints take the GitHub login from the shared
+  `student_session` (`require_queue_session` in `main.py`) and never from the body, query or path.
+  Name and group come from the sheet, resolved once per course and login and kept in memory for an
+  hour (`_queue_viewer`; an unknown login for a minute) - polling does not read Sheets. Registration
+  drops the entry (`_forget_queue_viewer`). A signed-in login the sheet does not know gets
+  `viewer_error` in the state instead of `viewer`.
 - **SQLite, one transaction per change.** `grading/queue_store.py` (`QUEUE_DB_PATH`) runs every
   change as `BEGIN IMMEDIATE` (`transaction()`) and every pure read as `BEGIN DEFERRED`
   (`read()`), so in WAL polling neither waits for writers nor holds them up. The one write of a

@@ -209,6 +209,7 @@ def queue_env(request, monkeypatch, courses_dir, sheets, clock):
     monkeypatch.setattr(main_module, "FRONTEND_URL", FRONT)
     monkeypatch.setattr(main_module, "PUBLIC_BASE_URL", None)
     monkeypatch.setattr(main_module, "GITHUB_OAUTH_CALLBACK_URL", "https://backend.example.com/join/callback")
+    main_module.reset_queue_viewer_cache()
     if request.node.get_closest_marker("rate_limit"):
         main_module.limiter.reset()
         yield
@@ -231,18 +232,10 @@ STUDENTS = {
 }
 
 
-def session_cookie(github, course_id=COURSE, group=None, name=None, expires=None, **overrides):
-    """A queue cookie exactly as the callback signs it."""
-    default_name, default_group = STUDENTS.get(github, ("Кто-то", "4431"))
-    end = expires if expires is not None else int(datetime(2026, 11, 10, tzinfo=MSK).timestamp())
-    payload = {"u": github, "c": course_id, "g": group or default_group, "n": name or default_name, "e": end}
-    payload.update(overrides)
-    return main_module.queue_session_signer.sign(main_module._encode_payload(payload)).decode()
-
-
-def student(github, course_id=COURSE, **cookie):
+def student(github):
+    """A browser signed in as `github` (the shared student_session)."""
     client = TestClient(app)
-    client.cookies.set(main_module._queue_cookie_name(course_id), session_cookie(github, course_id, **cookie))
+    client.cookies.set("student_session", main_module._build_student_session(github))
     return client
 
 
@@ -316,6 +309,14 @@ def github_oauth(rsps, login):
     rsps.add(responses.GET, "https://api.github.com/user", json={"login": login})
 
 
+def browser():
+    """
+    A browser on https: FRONTEND_URL is https here, so the cookies the server
+    sets are Secure and an http TestClient would not send them back.
+    """
+    return TestClient(app, base_url="https://testserver")
+
+
 def oauth_login(client, github, lab=None, course_id=COURSE):
     """Sign in the way the browser does: /queue/login -> GitHub -> /join/callback."""
     start = client.get(queue_url("/login", course_id), params={"lab": lab} if lab else {}, follow_redirects=False)
@@ -361,10 +362,9 @@ class TestStudentIdentity:
         assert bob_state["my_entry"] is None
         assert [e["name"] for e in session_for(bob_state, "4431")["entries"]] == ["Алексеева Анна"]
 
-    def test_group_comes_from_the_spreadsheet_not_from_the_cookie(self):
-        """dave is in 4432 in the sheet; a cookie claiming 4431 does not let him in."""
-        dave = student("dave", group="4431")
-        response = sign_up(dave, current_session_id("4431"))
+    def test_group_comes_from_the_spreadsheet(self):
+        """dave is in 4432 in the sheet: the session of 4431 is not his."""
+        response = sign_up(student("dave"), current_session_id("4431"))
         assert response.status_code == 403
         assert response.json() == {"detail": "NOT_YOUR_GROUP"}
 
@@ -377,42 +377,25 @@ class TestStudentIdentity:
 
     def test_forged_cookie_is_anonymous(self):
         client = TestClient(app)
-        client.cookies.set(main_module._queue_cookie_name(COURSE), session_cookie("alice") + "x")
-        assert client.get(queue_url()).json()["viewer"] is None
+        client.cookies.set("student_session", main_module._build_student_session("alice") + "x")
+        state = client.get(queue_url()).json()
+        assert state["viewer"] is None and "viewer_error" not in state
         assert client.post(queue_url("/leave")).status_code == 401
 
-    def test_cookie_signed_with_another_salt_is_rejected(self):
-        """A /join state or the admin cookie signer cannot mint a queue session."""
-        payload = main_module._encode_payload({"u": "alice", "c": COURSE, "g": "4431", "n": "A", "e": 2**40})
+    def test_old_queue_cookie_is_ignored(self):
+        """The per-course queue cookie of the previous version signs nobody in."""
         client = TestClient(app)
-        client.cookies.set(main_module._queue_cookie_name(COURSE), main_module.signer.sign(payload).decode())
+        client.cookies.set("queue_session_os-queue", "anything")
         assert client.get(queue_url()).json()["viewer"] is None
 
-    def test_cookie_of_another_course_does_not_work_here(self):
-        client = TestClient(app)
-        # Cookie с именем этого курса, но выданная для другого.
-        client.cookies.set(main_module._queue_cookie_name(COURSE), session_cookie("alice", course_id="os-allday"))
-        assert client.get(queue_url()).json()["viewer"] is None
-        assert client.post(queue_url("/leave")).status_code == 401
-
-    def test_cookie_expires_at_the_end_of_the_day(self, clock):
-        alice = student("alice")
-        assert alice.get(queue_url()).json()["viewer"] is not None
-        clock.now = datetime(2026, 11, 10, 0, 0, tzinfo=MSK)
-        assert alice.get(queue_url()).json()["viewer"] is None
-        assert alice.post(queue_url("/leave")).status_code == 401
-
-    def test_signature_older_than_a_day_is_rejected(self):
-        with patch("itsdangerous.timed.time.time", return_value=time.time() - 25 * 3600):
-            client = student("alice", expires=2**40)
+    def test_session_expires_after_its_max_age(self):
+        with patch("itsdangerous.timed.time.time", return_value=time.time() - main_module.STUDENT_SESSION_MAX_AGE - 10):
+            client = student("alice")
         assert client.get(queue_url()).json()["viewer"] is None
 
-    def test_two_courses_two_cookies(self):
-        """A student of two courses stands in both queues independently."""
-        client = TestClient(app)
-        client.cookies.set(main_module._queue_cookie_name(COURSE), session_cookie("alice"))
-        client.cookies.set(main_module._queue_cookie_name("os-allday"), session_cookie("alice", course_id="os-allday"))
-
+    def test_one_session_for_two_courses(self):
+        """A student of two courses stands in both queues independently, signed in once."""
+        client = student("alice")
         assert sign_up(client, current_session_id()).status_code == 200
         all_day = client.get(queue_url(course_id="os-allday")).json()
         assert sign_up(client, all_day["sessions"][0]["id"], course_id="os-allday").status_code == 200
@@ -420,42 +403,52 @@ class TestStudentIdentity:
         assert client.get(queue_url()).json()["my_entry"]["status"] == "waiting"
         assert client.get(queue_url(course_id="os-allday")).json()["my_entry"]["status"] == "waiting"
 
-    @pytest.mark.parametrize("ids", [("ос-2026", "мп-2026"), ("os 2026", "os_2026"), ("os_2026", "os~2026")])
-    def test_cookie_names_of_two_courses_differ(self, ids):
-        first, second = (main_module._queue_cookie_name(course_id) for course_id in ids)
-        assert first != second
-        oauth = {main_module._queue_oauth_cookie_name(course_id) for course_id in ids}
-        assert len(oauth) == 2 and not oauth & {first, second}
+    def test_student_not_in_the_spreadsheet(self):
+        """Signed in, but the sheet does not know the login: the page says so, actions are refused."""
+        mallory = student("mallory")
+        state = mallory.get(queue_url()).json()
+        assert state["viewer"] is None
+        assert state["viewer_error"] == "STUDENT_NOT_FOUND"
+        assert state["signed_in_as"] == "mallory"
+        response = mallory.post(queue_url("/leave"))
+        assert response.json() == {"detail": "STUDENT_NOT_FOUND"}
 
-    def test_plain_course_id_keeps_its_cookie_name(self):
-        assert main_module._queue_cookie_name("os-2026.v_1") == "queue_session_os-2026.v_1"
-        assert main_module._queue_oauth_cookie_name("os-2026.v_1") == "queue_oauth_os-2026.v_1"
+    def test_ambiguous_student(self, sheets):
+        sheets.sheets["4432"].append(["2", "Алексеева Анна", "alice", "v", "", ""])
+        assert student("alice").get(queue_url()).json()["viewer_error"] == "STUDENT_AMBIGUOUS"
 
-    def test_two_cyrillic_courses_keep_their_sign_ins(self, courses_dir):
-        """«ос-2026» and «мп-2026» get different cookies: signing in to one keeps the other."""
-        data = course_yaml({"enabled": True, "schedule": MANUAL_SCHEDULE})
-        add_course(courses_dir, "ос-2026", data)
-        add_course(courses_dir, "мп-2026", data)
-        name = main_module._queue_cookie_name("ос-2026")
-        assert name.startswith("queue_session~") and name.isascii()
+    def test_polling_does_not_read_the_spreadsheet(self, sheets):
+        """Name and group are resolved once and kept: a poll every minute costs no Sheets read."""
+        alice = student("alice")
+        assert alice.get(queue_url()).json()["viewer"]["name"] == "Алексеева Анна"
+        reads = sheets.created
+        reset_roster_cache()
+        for _ in range(3):
+            assert alice.get(queue_url()).json()["viewer"]["group"] == "4431"
+        assert sheets.created == reads
 
-        browser = TestClient(app)
-        assert qs(oauth_login(browser, "alice", course_id="ос-2026").headers["location"])["status"] == ["ok"]
-        assert qs(oauth_login(browser, "alice", course_id="мп-2026").headers["location"])["status"] == ["ok"]
-        for course_id in ("ос-2026", "мп-2026"):
-            assert browser.get(queue_url(course_id=course_id)).json()["viewer"]["github"] == "alice"
+    def test_login_with_another_case_is_the_same_student(self):
+        viewer = student("Alice").get(queue_url()).json()["viewer"]
+        assert viewer == {"github": "Alice", "name": "Алексеева Анна", "group": "4431"}
 
-        assert browser.post(queue_url("/logout", "мп-2026")).status_code == 200
-        assert browser.get(queue_url(course_id="мп-2026")).json()["viewer"] is None
-        assert browser.get(queue_url(course_id="ос-2026")).json()["viewer"]["github"] == "alice"
+    def test_sheets_down_lets_in_a_student_already_in_the_queue(self, sheets):
+        sign_up(student("alice"), current_session_id())
+        main_module.reset_queue_viewer_cache()
+        reset_roster_cache()
+        sheets.fail = True
 
-    def test_logout_deletes_the_course_cookie(self):
-        alice = TestClient(app)
+        state = student("alice").get(queue_url()).json()
+        assert state["viewer"]["name"] == "Алексеева Анна"
+        assert state["my_entry"]["place"] == 1
+        assert student("bob").get(queue_url()).json()["viewer_error"] == "SHEETS_UNAVAILABLE"
+
+    def test_logout_deletes_the_shared_session(self):
+        alice = browser()
         oauth_login(alice, "alice")
         assert alice.get(queue_url()).json()["viewer"] is not None
         response = alice.post(queue_url("/logout"))
         assert response.status_code == 200
-        cookie = next(c for c in set_cookies(response) if c.startswith(f"{main_module._queue_cookie_name(COURSE)}="))
+        cookie = next(c for c in set_cookies(response) if c.startswith("student_session="))
         assert "Path=/" in cookie and "Max-Age=0" in cookie
         assert alice.get(queue_url()).json()["viewer"] is None
 
@@ -614,14 +607,14 @@ class TestPolling:
         assert session_for(state, "4432")["signup"] == "upcoming"
 
     def test_course_without_schedule_has_one_queue_for_the_day(self):
-        state = student("dave", course_id="os-allday").get(queue_url(course_id="os-allday")).json()
+        state = student("dave").get(queue_url(course_id="os-allday")).json()
         assert [s["kind"] for s in state["sessions"]] == ["all_day"]
         assert state["sessions"][0]["for_me"] is True
         assert state["schedule"]["source"] == "all_day"
 
     @pytest.mark.parametrize("course_id", ["os-off", "os-archived"])
     def test_queue_disabled(self, course_id):
-        client = student("alice", course_id=course_id)
+        client = student("alice")
         for response in (client.get(queue_url(course_id=course_id)), client.post(queue_url("/leave", course_id))):
             assert response.status_code == 404
             assert response.json() == {"detail": "QUEUE_DISABLED"}
@@ -733,7 +726,7 @@ class TestGuapSchedule:
         html = GUAP_PAGE.read_bytes()
         with responses.RequestsMock() as rsps:
             rsps.add(responses.GET, "https://guap.ru/rasp?pr=39614", body=html)
-            state = student("alice", course_id="os-guap").get(queue_url(course_id="os-guap")).json()
+            state = student("alice").get(queue_url(course_id="os-guap")).json()
         assert state["schedule"]["state"] == "ok"
         assert sorted(s["groups"][0] for s in state["sessions"]) == ["4431", "4434"]
         assert session_for(state, "4431")["signup"] == "open"
@@ -768,7 +761,7 @@ class TestGuapSchedule:
 # ---------------------------------------------------------------------------
 
 class TestQueueSignIn:
-    def test_login_redirects_to_github_with_a_queue_state(self):
+    def test_login_redirects_to_the_shared_sign_in(self):
         response = TestClient(app).get(queue_url("/login"), params={"lab": "ЛР1"}, follow_redirects=False)
         assert response.status_code == 307
         location = urlparse(response.headers["location"])
@@ -776,115 +769,65 @@ class TestQueueSignIn:
         params = qs(response.headers["location"])
         assert params["redirect_uri"] == ["https://backend.example.com/join/callback"]
         assert params["scope"] == ["read:user"]
-        oauth_cookie = next(c for c in set_cookies(response) if c.startswith("queue_oauth_os-queue="))
-        assert "HttpOnly" in oauth_cookie and "Path=/" in oauth_cookie and "Max-Age=600" in oauth_cookie
+        purpose, payload = main_module._parse_oauth_state(params["state"][0])
+        assert purpose == "student"
+        assert payload["next"] == f"/course/{COURSE}/queue?lab=%D0%9B%D0%A01"
+        nonce_cookie = next(c for c in set_cookies(response) if c.startswith("oauth_nonce="))
+        assert "HttpOnly" in nonce_cookie and "Path=/" in nonce_cookie and "Max-Age=600" in nonce_cookie
 
     def test_full_sign_in(self):
-        client = TestClient(app)
+        client = browser()
         response = oauth_login(client, "Alice", lab="ЛР1")
 
         assert response.status_code == 307
-        assert response.headers["location"] == f"{FRONT}/course/{COURSE}/queue?status=ok&lab=%D0%9B%D0%A01"
-        cookie = next(c for c in set_cookies(response) if c.startswith("queue_session_os-queue="))
+        assert response.headers["location"] == f"{FRONT}/course/{COURSE}/queue?lab=%D0%9B%D0%A01"
+        cookie = next(c for c in set_cookies(response) if c.startswith("student_session="))
         assert "Path=/" in cookie and "HttpOnly" in cookie and "samesite=lax" in cookie.lower()
-        assert any(c.startswith("queue_oauth_os-queue=") and "Max-Age=0" in c for c in set_cookies(response))
+        assert f"Max-Age={main_module.STUDENT_SESSION_MAX_AGE}" in cookie
+        assert any(c.startswith("oauth_nonce=") and "Max-Age=0" in c for c in set_cookies(response))
 
-        # Логин из GitHub с другим регистром - тот же студент таблицы.
         viewer = client.get(queue_url()).json()["viewer"]
         assert viewer == {"github": "Alice", "name": "Алексеева Анна", "group": "4431"}
 
-    def test_cookie_lives_until_the_end_of_the_course_day(self):
-        response = oauth_login(TestClient(app), "alice")
-        cookie = next(c for c in set_cookies(response) if c.startswith("queue_session_os-queue="))
-        # 15:20 -> 24:00 по Москве
-        assert f"Max-Age={8 * 3600 + 40 * 60}" in cookie
+    def test_signed_in_student_skips_github(self):
+        response = student("alice").get(queue_url("/login"), follow_redirects=False)
+        assert response.headers["location"] == f"{FRONT}/course/{COURSE}/queue"
 
     def test_nonce_must_match_the_browser(self):
-        start = TestClient(app).get(queue_url("/login"), follow_redirects=False)
+        start = browser().get(queue_url("/login"), follow_redirects=False)
         state = qs(start.headers["location"])["state"][0]
-        other_browser = TestClient(app)
-        with responses.RequestsMock(assert_all_requests_are_fired=False) as rsps:
-            github_oauth(rsps, "alice")
-            response = other_browser.get("/join/callback", params={"code": "c", "state": state}, follow_redirects=False)
-        assert qs(response.headers["location"])["reason"] == ["state_mismatch"]
-        assert not any(c.startswith("queue_session_") for c in set_cookies(response))
-
-    def test_sign_ins_to_two_courses_at_once(self):
-        """Two tabs: both logins started before either callback; each nonce is of its course."""
-        client = TestClient(app)
-        states = {}
-        for course_id in (COURSE, "os-allday"):
-            start = client.get(queue_url("/login", course_id), follow_redirects=False)
-            states[course_id] = qs(start.headers["location"])["state"][0]
-        for course_id, state in states.items():
-            with responses.RequestsMock(assert_all_requests_are_fired=False) as rsps:
-                github_oauth(rsps, "alice")
-                response = client.get("/join/callback", params={"code": "c", "state": state}, follow_redirects=False)
-            assert qs(response.headers["location"])["status"] == ["ok"], course_id
-        for course_id in states:
-            assert client.get(queue_url(course_id=course_id)).json()["viewer"]["github"] == "alice"
-
-    def test_nonce_of_another_course_does_not_fit(self):
-        client = TestClient(app)
-        state = qs(client.get(queue_url("/login"), follow_redirects=False).headers["location"])["state"][0]
-        nonce = client.cookies.get(main_module._queue_oauth_cookie_name(COURSE))
-        other = TestClient(app)
-        other.cookies.set(main_module._queue_oauth_cookie_name("os-allday"), nonce)
+        other_browser = browser()
         with responses.RequestsMock():                       # GitHub не спрашивают
-            response = other.get("/join/callback", params={"code": "c", "state": state}, follow_redirects=False)
-        assert qs(response.headers["location"])["reason"] == ["state_mismatch"]
-
-    def test_expired_state_lands_on_the_queue_page(self):
-        client = TestClient(app)
-        with patch("itsdangerous.timed.time.time", return_value=time.time() - main_module.JOIN_STATE_MAX_AGE - 10):
-            start = client.get(queue_url("/login"), follow_redirects=False)
-        state = qs(start.headers["location"])["state"][0]
-        response = client.get("/join/callback", params={"code": "c", "state": state}, follow_redirects=False)
-        assert response.headers["location"] == f"{FRONT}/course/{COURSE}/queue?status=error&reason=state_expired"
+            response = other_browser.get("/join/callback", params={"code": "c", "state": state}, follow_redirects=False)
+        assert qs(response.headers["location"])["login_error"] == ["access_denied"]
+        assert not any(c.startswith("student_session=") for c in set_cookies(response))
 
     @pytest.mark.parametrize("params,reason", [
         ({"error": "access_denied"}, "access_denied"),
-        ({}, "missing_code"),
+        ({}, "access_denied"),
     ])
     def test_github_refusals(self, params, reason):
-        client = TestClient(app)
+        client = browser()
         start = client.get(queue_url("/login"), follow_redirects=False)
         state = qs(start.headers["location"])["state"][0]
         response = client.get("/join/callback", params={"state": state, **params}, follow_redirects=False)
-        assert qs(response.headers["location"])["reason"] == [reason]
+        assert qs(response.headers["location"])["login_error"] == [reason]
 
     def test_failed_code_exchange(self):
-        client = TestClient(app)
+        client = browser()
         start = client.get(queue_url("/login"), follow_redirects=False)
         state = qs(start.headers["location"])["state"][0]
         with responses.RequestsMock() as rsps:
             rsps.add(responses.POST, "https://github.com/login/oauth/access_token", status=500)
             response = client.get("/join/callback", params={"code": "c", "state": state}, follow_redirects=False)
-        assert qs(response.headers["location"])["reason"] == ["oauth_exchange_failed"]
+        assert qs(response.headers["location"])["login_error"] == ["oauth_exchange_failed"]
 
-    @pytest.mark.parametrize("github,reason", [("mallory", "STUDENT_NOT_FOUND")])
-    def test_student_must_be_in_the_spreadsheet(self, github, reason):
-        response = oauth_login(TestClient(app), github)
-        assert qs(response.headers["location"])["reason"] == [reason]
-
-    def test_ambiguous_student(self, sheets):
-        sheets.sheets["4432"].append(["2", "Алексеева Анна", "alice", "v", "", ""])
-        response = oauth_login(TestClient(app), "alice")
-        assert qs(response.headers["location"])["reason"] == ["STUDENT_AMBIGUOUS"]
-
-    def test_sheets_down_lets_in_a_student_already_in_the_queue(self, sheets):
-        sign_up(student("alice"), current_session_id())
-        reset_roster_cache()
-        sheets.fail = True
-
-        client = TestClient(app)
-        assert qs(oauth_login(client, "alice").headers["location"])["status"] == ["ok"]
-        state = client.get(queue_url()).json()
-        assert state["viewer"]["name"] == "Алексеева Анна"
-        assert state["my_entry"]["place"] == 1
-
-        response = oauth_login(TestClient(app), "bob")
-        assert qs(response.headers["location"])["reason"] == ["SHEETS_UNAVAILABLE"]
+    def test_student_not_in_the_spreadsheet_is_signed_in_anyway(self):
+        """The session is the student's for every page; the queue page itself reports the missing row."""
+        client = browser()
+        response = oauth_login(client, "mallory")
+        assert response.headers["location"] == f"{FRONT}/course/{COURSE}/queue"
+        assert client.get(queue_url()).json()["viewer_error"] == "STUDENT_NOT_FOUND"
 
     @pytest.mark.parametrize("course_id,reason", [("os-off", "QUEUE_DISABLED"), ("os-broken", "QUEUE_MISCONFIGURED")])
     def test_login_to_a_course_without_a_working_queue(self, course_id, reason):
@@ -896,34 +839,14 @@ class TestQueueSignIn:
         response = TestClient(app).get(queue_url("/login"), follow_redirects=False)
         assert qs(response.headers["location"])["reason"] == ["oauth_not_configured"]
 
-
-class TestQueueSignInWhileAtGitHub:
-    """What changed between /queue/login and the callback."""
-
-    @staticmethod
-    def start(client):
-        response = client.get(queue_url("/login"), follow_redirects=False)
-        return qs(response.headers["location"])["state"][0]
-
-    def test_queue_switched_off(self, courses_dir):
-        client = TestClient(app)
-        state = self.start(client)
-        (courses_dir / "os-queue.yaml").write_text(
-            yaml.dump(course_yaml({"enabled": False}), allow_unicode=True), encoding="utf-8"
-        )
-        with responses.RequestsMock():                       # GitHub не спрашивают
-            response = client.get("/join/callback", params={"code": "c", "state": state}, follow_redirects=False)
-        assert qs(response.headers["location"])["reason"] == ["QUEUE_DISABLED"]
-        assert not any(c.startswith("queue_session_") for c in set_cookies(response))
-
-    def test_oauth_app_removed(self, monkeypatch):
-        client = TestClient(app)
-        state = self.start(client)
-        monkeypatch.setattr(main_module, "GITHUB_OAUTH_CLIENT_SECRET", None)
-        with responses.RequestsMock():
-            response = client.get("/join/callback", params={"code": "c", "state": state}, follow_redirects=False)
-        assert qs(response.headers["location"])["reason"] == ["oauth_not_configured"]
-        assert not any(c.startswith("queue_session_") for c in set_cookies(response))
+    def test_registration_is_seen_by_the_queue_at_once(self, sheets):
+        """A student unknown a moment ago registers through the grading form and is in the queue."""
+        mallory = student("mallory")
+        assert mallory.get(queue_url()).json()["viewer_error"] == "STUDENT_NOT_FOUND"
+        sheets.sheets["4432"].append(["2", "Миронова Мария", "mallory", "v", "", ""])
+        reset_roster_cache()
+        main_module._forget_queue_viewer("Mallory")
+        assert mallory.get(queue_url()).json()["viewer"]["group"] == "4432"
 
 
 class TestRegularJoinIsUntouched:
@@ -932,17 +855,13 @@ class TestRegularJoinIsUntouched:
         assert response.headers["location"] == f"{FRONT}/join/error?status=error&reason=invalid_state"
 
     def test_join_state_still_goes_through_join(self):
-        state = main_module._build_join_state("os-queue", "1")
-        response = TestClient(app).get(
+        state = main_module._build_oauth_state("join", course_id="os-queue", lab_id="1", nonce="n")
+        client = TestClient(app)
+        client.cookies.set("oauth_nonce", "n")
+        response = client.get(
             "/join/callback", params={"state": state, "error": "access_denied"}, follow_redirects=False
         )
         assert response.headers["location"] == f"{FRONT}/join/os-queue/1?status=error&reason=access_denied"
-
-    def test_queue_payload_under_the_join_signer_is_not_a_queue_sign_in(self):
-        payload = main_module._encode_payload({"purpose": "queue", "course_id": COURSE, "nonce": "n", "lab": None})
-        state = main_module.signer.sign(payload).decode()
-        response = TestClient(app).get("/join/callback", params={"code": "c", "state": state}, follow_redirects=False)
-        assert response.headers["location"].startswith(f"{FRONT}/join/error?")
 
 
 # ---------------------------------------------------------------------------
@@ -1216,7 +1135,7 @@ class TestOrigin:
         """Behind Caddy request.base_url is http://host, the page is https://host, FRONTEND_URL not set."""
         monkeypatch.setattr(main_module, "FRONTEND_URL", "http://localhost:8080")
         client = TestClient(app, base_url="http://labgrader.example.ru")
-        client.cookies.set(main_module._queue_cookie_name(COURSE), session_cookie("alice"))
+        client.cookies.set("student_session", main_module._build_student_session("alice"))
         response = getattr(client, method)(queue_url(path), headers={"Origin": "https://labgrader.example.ru"})
         assert response.status_code == expected, response.text
 
@@ -1254,12 +1173,13 @@ class TestRateLimits:
         """25 students behind one NAT each act; only one student's own 21st request is limited."""
         clients = [student(f"student{i}") for i in range(25)]
         for client in clients:
-            assert client.post(queue_url("/leave")).status_code == 404     # NOT_IN_QUEUE, но не 429
+            # Таких логинов в таблице нет (STUDENT_NOT_FOUND), но не 429.
+            assert client.post(queue_url("/leave")).status_code == 403
 
         codes = [clients[0].post(queue_url("/leave")).status_code for _ in range(20)]
-        assert codes[:19] == [404] * 19
+        assert codes[:19] == [403] * 19
         assert codes[19] == 429
-        assert clients[1].post(queue_url("/leave")).status_code == 404
+        assert clients[1].post(queue_url("/leave")).status_code == 403
 
     def test_anonymous_requests_share_the_address(self):
         anonymous = TestClient(app)
@@ -1276,11 +1196,11 @@ class TestRateLimits:
     def test_rate_key(self):
         request = type("R", (), {})()
         request.path_params = {"course_id": COURSE}
-        request.cookies = {main_module._queue_cookie_name(COURSE): session_cookie("Alice")}
+        request.cookies = {"student_session": main_module._build_student_session("Alice")}
         request.client = type("C", (), {"host": "10.0.0.7"})()
         request.headers = {}
         assert main_module._queue_rate_key(request) == "qs:alice"
-        request.cookies = {main_module._queue_cookie_name(COURSE): "forged"}
+        request.cookies = {"student_session": "forged"}
         assert main_module._queue_rate_key(request) == "ip:10.0.0.7"
 
 
@@ -1607,19 +1527,19 @@ class TestOAuthErrorInTheLog:
     FORGED = "2026-11-09 15:21:00 - main - INFO - Successfully updated grade for 'alice' in lab 3"
 
     def assert_one_line(self, caplog):
-        declined = [r.getMessage() for r in caplog.records if "declined GitHub OAuth" in r.getMessage()]
+        declined = [r.getMessage() for r in caplog.records if "sign-in not completed" in r.getMessage()]
         assert len(declined) == 1
         assert "\n" not in declined[0] and "\\n" in declined[0]
 
     def test_queue_sign_in(self, caplog):
         caplog.set_level(logging.INFO, logger="main")
-        client = TestClient(app)
+        client = browser()
         start = client.get(queue_url("/login"), follow_redirects=False)
         state = qs(start.headers["location"])["state"][0]
         response = client.get(
             "/join/callback", params={"state": state, "error": "access_denied\n" + self.FORGED}, follow_redirects=False
         )
-        assert qs(response.headers["location"])["reason"] == ["access_denied"]
+        assert qs(response.headers["location"])["login_error"] == ["access_denied"]
         self.assert_one_line(caplog)
 
 
@@ -1672,7 +1592,7 @@ class TestRegistrationKeepsLoginsUnique:
         response = register("Alice")
         assert response.status_code == 409 and response.json() == {"detail": self.REFUSED}
         assert sheets.sheets["4432"][-1][2] == ""
-        assert qs(oauth_login(TestClient(app), "alice").headers["location"])["status"] == ["ok"]
+        assert "login_error" not in qs(oauth_login(browser(), "alice").headers["location"])
         assert sign_up(student("alice"), current_session_id()).status_code == 200
 
     def test_new_login_is_registered_once(self, register, sheets):
@@ -1744,9 +1664,9 @@ def test_whole_lesson(clock):
     the third go first and then leaves; the day ends with the third still
     waiting. The history keeps every outcome.
     """
-    alice, bob, carol = TestClient(app), TestClient(app), TestClient(app)
+    alice, bob, carol = browser(), browser(), browser()
     for client, github in ((alice, "alice"), (bob, "bob"), (carol, "carol")):
-        assert qs(oauth_login(client, github, lab="ЛР1").headers["location"])["status"] == ["ok"]
+        assert "login_error" not in qs(oauth_login(client, github, lab="ЛР1").headers["location"])
 
     state = alice.get(queue_url()).json()
     assert state["viewer"]["name"] == "Алексеева Анна"
@@ -1790,7 +1710,7 @@ def test_whole_lesson(clock):
     assert session_for(teacher.get(admin_url()).json(), "4431")["waiting_count"] == 1
 
     clock.now = datetime(2026, 11, 10, 0, 5, tzinfo=MSK)
-    assert carol.get(queue_url()).json()["viewer"] is None      # вход действовал до конца дня
+    assert carol.get(queue_url()).json()["my_entry"] is None    # день кончился, вход - нет
     history = teacher.get(admin_url("/history"), params={"from": "2026-11-09", "to": "2026-11-09"}).json()
     outcomes = {e["github"]: (e["status"], e["finished_at"]) for e in history["entries"]}
     assert outcomes == {
@@ -1816,7 +1736,7 @@ def test_cancelled_and_extra_lessons_from_the_config(courses_dir, clock):
     ]}
     add_course(courses_dir, "os-changes", course_yaml({"enabled": True, "schedule": schedule}))
     tuesday_end = int(datetime(2026, 11, 11, tzinfo=MSK).timestamp())
-    alice = student("alice", course_id="os-changes", expires=tuesday_end)
+    alice = student("alice")
 
     state = alice.get(queue_url(course_id="os-changes")).json()
     assert [s["groups"] for s in state["sessions"]] == [["4432"]]
@@ -1856,7 +1776,7 @@ def test_cancel_of_one_group_holds_while_the_source_fails(courses_dir, monkeypat
 
     monkeypatch.setattr(ManualSource, "lessons_on", parser_bug)
 
-    bob, dave = student("bob", course_id="os-shared"), student("dave", course_id="os-shared")
+    bob, dave = student("bob"), student("dave")
     assert [s["signup"] for s in bob.get(queue_url(course_id="os-shared")).json()["sessions"]] == ["closed"]
     assert sign_up(bob, session["id"], course_id="os-shared").json() == {"detail": "SIGNUP_CLOSED"}
     assert [s["signup"] for s in dave.get(queue_url(course_id="os-shared")).json()["sessions"]] == ["open"]

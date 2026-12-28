@@ -141,8 +141,8 @@ class TestOAuthState:
         assert main_module._parse_oauth_state(state) == ("admin", {})
 
     def test_join_state_round_trips(self):
-        state = main_module._build_join_state("c", "1")
-        assert main_module._parse_oauth_state(state) == ("join", {"course_id": "c", "lab_id": "1"})
+        state = main_module._build_oauth_state("join", course_id="c", lab_id="1", nonce="n")
+        assert main_module._parse_oauth_state(state) == ("join", {"course_id": "c", "lab_id": "1", "nonce": "n"})
 
     def test_state_without_purpose_is_join(self):
         """States issued before the deploy carry no purpose."""
@@ -195,15 +195,56 @@ class TestAdminLoginGithubStart:
         params = parse_qs(location.query)
         assert params["scope"] == ["read:user"]
         assert params["redirect_uri"][0].endswith("/join/callback")
-        assert state_payload(params["state"][0]) == {"purpose": "admin"}
+        payload = state_payload(params["state"][0])
+        nonce = payload.pop("nonce")
+        assert payload == {"purpose": "admin", "next": "/admin/courses"}
+        assert response.cookies.get("oauth_nonce") == nonce
+
+    @pytest.mark.parametrize("next_path, expected", [
+        ("/admin/courses/os/queue", "/admin/courses/os/queue"),
+        ("/admin/courses/os/queue?day=2026-12-28", "/admin/courses/os/queue?day=2026-12-28"),
+        ("https://evil.example/admin/", "/admin/courses"),
+        ("//evil.example/admin/", "/admin/courses"),
+        ("/admin/\\evil", "/admin/courses"),
+        ("/q/abc234", "/admin/courses"),
+    ])
+    def test_return_page_travels_in_the_state(self, oauth_configured, next_path, expected):
+        response = TestClient(app).get(
+            "/admin/login/github", params={"next": next_path}, follow_redirects=False
+        )
+        params = parse_qs(urlparse(response.headers["location"]).query)
+        assert state_payload(params["state"][0])["next"] == expected
 
 
 class TestAdminOAuthCallback:
-    def callback(self, code="the-code", **extra):
-        state = main_module._build_oauth_state("admin")
-        return TestClient(app).get(
+    def callback(self, code="the-code", next_path="/admin/courses", nonce="n1", cookie="n1", **extra):
+        state = main_module._build_oauth_state("admin", nonce=nonce, next=next_path)
+        client = TestClient(app)
+        if cookie is not None:
+            client.cookies.set("oauth_nonce", cookie)
+        return client.get(
             "/join/callback", params={"code": code, "state": state, **extra}, follow_redirects=False
         )
+
+    def test_returns_to_the_page_of_the_state(self, courses_env, oauth_configured):
+        """A queue page whose session expired gets the teacher back after GitHub (not only after the password)."""
+        with patch("main._exchange_code_for_username", return_value="alice"):
+            response = self.callback(next_path="/admin/courses/os/queue")
+        assert response.headers["location"] == "http://front/admin/courses/os/queue"
+
+    def test_forged_return_page_is_ignored(self, courses_env, oauth_configured):
+        with patch("main._exchange_code_for_username", return_value="alice"):
+            response = self.callback(next_path="//evil.example/admin/")
+        assert response.headers["location"] == "http://front/admin/courses"
+
+    @pytest.mark.parametrize("cookie", [None, "other"])
+    def test_state_of_another_browser_is_refused(self, courses_env, oauth_configured, cookie):
+        """Without the nonce cookie of the browser that started the sign-in the code is not even exchanged."""
+        with patch("main._exchange_code_for_username", return_value="alice") as exchange:
+            response = self.callback(cookie=cookie)
+        assert response.headers["location"] == "http://front/admin?error=oauth_failed"
+        assert "admin_session" not in response.cookies
+        exchange.assert_not_called()
 
     def session_of(self, response) -> AdminIdentity:
         cookie = response.cookies.get("admin_session")

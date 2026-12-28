@@ -557,6 +557,10 @@
     "today": "today, {{date}}",
     "loading": "Loading the queue…",
     "errorTitle": "Something went wrong",
+    "viewerError": {
+      "title": "Signed in as {{login}}",
+      "switch": "Sign out"
+    },
     "loginFailed": "Sign-in failed",
     "retry": "Retry",
     "connectionLost": "Could not refresh the queue: {{reason}} Showing the last data received.",

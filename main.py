@@ -12,7 +12,7 @@ from fastapi.responses import FileResponse, RedirectResponse, JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi import UploadFile, File
 from dotenv import load_dotenv
-from itsdangerous import TimestampSigner, BadSignature, SignatureExpired
+from itsdangerous import TimestampSigner, BadSignature
 import re
 import json
 import base64
@@ -119,7 +119,6 @@ from grading.defense_queue import (
     QueueError,
     QueueSettings,
     course_day,
-    day_start,
     iso_utc,
     lab_cell_status,
     normalize_login,
@@ -132,6 +131,7 @@ from grading.defense_queue import (
 )
 from grading.queue_store import QueueStore
 from grading.schedule import ScheduleUnavailable, SourceContext, build_schedule_source
+from grading.schedule.base import normalize_text
 from grading.schedule.changes import UnknownDay, parse_changes
 
 # Configure logging to both file and console
@@ -300,11 +300,6 @@ JOIN_STATE_MAX_AGE = 600
 # бесконечно: зависшее соединение держало бы воркер, а студент - открытую
 # вкладку. Обращения через GitHubClient пользуются его собственными таймаутами.
 GITHUB_REQUEST_TIMEOUT = 10
-# Student session issued by /join/callback for team labs, so that the team
-# endpoints can take the confirmed username from a signed cookie and never
-# from the request - see docs/TEAM_ASSIGNMENTS_PLAN.md §6.
-JOIN_SESSION_COOKIE = "join_session"
-JOIN_SESSION_MAX_AGE = 1800
 
 # SQLite-файл очереди на защиту (docs/DEPLOYMENT.md): в контейнере - на томе
 # queue-data, при локальном запуске - в ./data/. Само соединение открывается
@@ -343,6 +338,62 @@ signer = TimestampSigner(SECRET_KEY)
 ADMIN_SESSION_START_COOKIE = "admin_session_start"
 ADMIN_SESSION_MAX_LIFETIME = 12 * 3600
 admin_start_signer = TimestampSigner(SECRET_KEY, salt="admin-session-start")
+
+
+# Student session: one GitHub sign-in for every student page (quizzes, the
+# defense queue, /join and team labs, the grading form).
+STUDENT_SESSION_COOKIE = "student_session"
+STUDENT_SESSION_MAX_AGE = int(os.getenv("STUDENT_SESSION_MAX_AGE", str(180 * 24 * 3600)))
+# Nonce of a GitHub sign-in in progress: the callback accepts a `state` only
+# in the browser that started the sign-in. Without it a link carrying someone
+# else's `code` and `state` would sign the victim in under someone else's
+# login, and the victim's quiz answers and queue entries would go to that login.
+OAUTH_NONCE_COOKIE = "oauth_nonce"
+STUDENT_NEXT_MAX_LENGTH = 512
+
+
+def _build_student_session(login: str) -> str:
+    payload_b64 = base64.urlsafe_b64encode(json.dumps({"login": login}).encode("utf-8")).decode("ascii")
+    return signer.sign(payload_b64.encode("ascii")).decode("ascii")
+
+
+def student_login(request: Request) -> str | None:
+    """
+    The GitHub login from the `student_session` cookie - the only source of a
+    student's identity (never the body, a query parameter or the path).
+    """
+    cookie = request.cookies.get(STUDENT_SESSION_COOKIE)
+    if not cookie:
+        return None
+    try:
+        payload_b64 = signer.unsign(cookie, max_age=STUDENT_SESSION_MAX_AGE).decode("ascii")
+        payload = json.loads(base64.urlsafe_b64decode(payload_b64.encode("ascii")))
+    except (BadSignature, ValueError, TypeError, UnicodeDecodeError):
+        return None
+    login = payload.get("login") if isinstance(payload, dict) else None
+    return login if isinstance(login, str) and login else None
+
+
+def student_rate_key(request: Request) -> str:
+    """
+    Rate-limit key for student actions: the student, not the address - a whole
+    lecture hall reaches the server through one NAT (§9.4 of the quiz plan).
+    """
+    login = student_login(request)
+    return f"student:{login.casefold()}" if login else get_remote_address(request)
+
+
+def _set_student_session_cookie(response: Response, login: str) -> None:
+    response.set_cookie(
+        key=STUDENT_SESSION_COOKIE,
+        value=_build_student_session(login),
+        httponly=True,
+        samesite="lax",
+        max_age=STUDENT_SESSION_MAX_AGE,
+        # "/": behind the reverse proxy the API is under /api/v1.
+        path="/",
+        secure=_cookie_secure(),
+    )
 
 # Course configs live in a CourseStore (docs/COURSE_STORAGE_PLAN.md): the
 # courses/ directory by default, a private GitHub repository with
@@ -571,7 +622,9 @@ class StudentRegistration(BaseModel):
     name: str = Field(..., min_length=1)
     surname: str = Field(..., min_length=1)
     patronymic: str = ""
-    github: str = Field(..., min_length=1)
+    # A signed-in student's login comes from student_session; the field is
+    # only for the form without sign-in.
+    github: str = ""
 
 
 @app.get("/")
@@ -1379,6 +1432,12 @@ def get_course_labs(request: Request, course_id: str, group_id: str):
 @app.post("/courses/{course_id}/groups/{group_id}/register")
 @limiter.limit("10/minute")
 def register_student(request: Request, course_id: str, group_id: str, student: StudentRegistration):
+    # Вошедший студент регистрирует только свой подтверждённый логин.
+    signed_in = student_login(request)
+    if signed_in:
+        student = student.model_copy(update={"github": signed_in})
+    elif not student.github.strip():
+        raise HTTPException(status_code=422, detail="Укажите GitHub-аккаунт")
     # Build full name first for consistent logging
     full_name = f"{student.surname} {student.name} {student.patronymic}".strip()
 
@@ -1436,10 +1495,11 @@ def register_student(request: Request, course_id: str, group_id: str, student: S
             raise HTTPException(status_code=400, detail="Столбец 'GitHub' не найден в таблице")
 
         try:
-            github_response = requests.get(
+            # Логин из student_session GitHub уже подтвердил.
+            github_response = None if signed_in else requests.get(
                 f"https://api.github.com/users/{student.github}", timeout=GITHUB_REQUEST_TIMEOUT
             )
-            if github_response.status_code != 200:
+            if github_response is not None and github_response.status_code != 200:
                 logger.warning(f"GitHub user '{student.github}' not found (status: {github_response.status_code})")
                 raise HTTPException(status_code=404, detail="Пользователь GitHub не найден")
         except HTTPException:
@@ -1475,6 +1535,7 @@ def register_student(request: Request, course_id: str, group_id: str, student: S
             # таблицы: без сброса только что зарегистрированный студент ещё
             # минуту не смог бы войти в очередь.
             queue_roster.invalidate(spreadsheet_id)
+            _forget_queue_viewer(student.github)
             logger.info(f"Successfully registered GitHub '{student.github}' for student '{full_name}'")
             return {"status": "registered", "message": "Аккаунт GitHub успешно задан"}
 
@@ -1499,7 +1560,39 @@ def register_student(request: Request, course_id: str, group_id: str, student: S
 
 
 class GradeRequest(BaseModel):
-    github: str = Field(..., min_length=1)
+    # Empty - the signed-in student (student_session) grades their own lab.
+    github: str = ""
+
+
+@app.get("/courses/{course_id}/groups/{group_id}/me")
+@limiter.limit("60/minute", key_func=student_rate_key)
+def grading_identity(request: Request, course_id: str, group_id: str):
+    """
+    Whether the signed-in student can start grading without the form.
+
+    {"login": null} - not signed in. Otherwise `registered` is true when the
+    login is already in the GitHub column of this group's sheet (then `name`
+    is the student's full name), false when the form is needed, null when the
+    spreadsheet could not be read. `group` names another group's sheet that
+    holds the login; `error` is STUDENT_AMBIGUOUS or SHEETS_UNAVAILABLE.
+    """
+    login = student_login(request)
+    if not login:
+        return {"login": None}
+    course_info = get_course_by_id(course_id)
+    try:
+        record = _queue_roster.lookup(
+            course_info, login, queue_sheets_client, allow_stale_seconds=QUEUE_ROSTER_STALE_SECONDS
+        )
+    except queue_roster.RosterError as e:
+        if e.code == "STUDENT_AMBIGUOUS":
+            return {"login": login, "registered": False, "error": e.code}
+        return {"login": login, "registered": False}
+    except queue_roster.RosterUnavailable:
+        return {"login": login, "registered": None, "error": "SHEETS_UNAVAILABLE"}
+    if record.group != normalize_text(group_id):
+        return {"login": login, "registered": False, "group": record.group}
+    return {"login": login, "registered": True, "name": record.name}
 
 @app.post("/courses/{course_id}/groups/{group_id}/labs/{lab_id}/grade")
 @limiter.limit("10/minute")
@@ -1517,7 +1610,7 @@ def grade_lab(request: Request, course_id: str, group_id: str, lab_id: str, grad
     3. Return early for errors/pending (no Sheets connection needed)
     4. Connect to Sheets only when we have a result to write
     """
-    logger.info(f"Grading attempt - Course: {course_id}, Group: {group_id}, Lab: {lab_id}, GitHub: {grade_request.github}")
+    logger.info(f"Grading attempt - Course: {course_id}, Group: {group_id}, Lab: {lab_id}, GitHub: {grade_request.github or student_login(request) or '-'}")
 
     try:
         # Load course and lab configuration
@@ -1550,7 +1643,9 @@ def grade_lab(request: Request, course_id: str, group_id: str, lab_id: str, grad
         github_client = GitHubClient(GITHUB_TOKEN)
         grader = LabGrader(github_client)
 
-        username = grade_request.github
+        username = grade_request.github.strip() or student_login(request)
+        if not username:
+            raise HTTPException(status_code=401, detail="Войдите через GitHub или укажите GitHub-аккаунт")
 
         # Where the grade goes once evaluate_student produces one. Filled in by
         # load_sheet_context(), which only runs if we get that far.
@@ -1884,94 +1979,25 @@ def _parse_oauth_state(state: str | None) -> tuple[str, dict]:
     return purpose, payload
 
 
-def _build_join_state(course_id: str, lab_id: str) -> str:
-    """Signed `state` for a student's /join sign-in, carrying course_id/lab_id."""
-    return _build_oauth_state(OAUTH_PURPOSE_JOIN, course_id=course_id, lab_id=lab_id)
-
-
-def _build_join_session(username: str, course_id: str, lab_id: str) -> str:
-    """
-    Build the signed value of the `join_session` cookie.
-
-    An individual lab finishes inside the OAuth callback, but a team lab needs
-    a dialogue (show the teams, wait for the choice), so the confirmed
-    username is carried in a short-lived session instead
-    (docs/TEAM_ASSIGNMENTS_PLAN.md §6). Same signer and encoding as
-    _build_join_state.
-    """
-    payload = json.dumps({
-        "username": username,
-        "course_id": course_id,
-        "lab_id": lab_id,
-    }).encode("utf-8")
-    payload_b64 = base64.urlsafe_b64encode(payload).decode("ascii")
-    return signer.sign(payload_b64.encode("ascii")).decode("ascii")
-
-
-def _parse_join_session(cookie: str | None) -> dict | None:
-    """
-    Verify and decode a `join_session` cookie.
-
-    Returns:
-        The payload, or None if the cookie is missing, forged or expired
-    """
-    if not cookie:
-        return None
-    try:
-        payload_b64 = signer.unsign(cookie, max_age=JOIN_SESSION_MAX_AGE).decode("ascii")
-        payload = json.loads(base64.urlsafe_b64decode(payload_b64.encode("ascii")))
-    except (BadSignature, ValueError, TypeError, KeyError):
-        return None
-
-    if not isinstance(payload, dict) or not payload.get("username"):
-        return None
-    return payload
-
-
-def _set_join_session_cookie(response: Response, username: str, course_id: str, lab_id: str) -> None:
-    """Attach the `join_session` cookie to a response (§6 of the plan)."""
-    response.set_cookie(
-        key=JOIN_SESSION_COOKIE,
-        value=_build_join_session(username, course_id, lab_id),
-        httponly=True,
-        samesite="lax",
-        max_age=JOIN_SESSION_MAX_AGE,
-        # "/", не "/join": за обратным прокси браузер обращается к API по
-        # /api/v1/join/..., и cookie с path=/join к этим запросам не прикладывается.
-        path="/",
-        secure=_cookie_secure(),
-    )
-
-
-def require_join_session(request: Request, course_id: str, lab_id: str) -> str:
+def require_student_session(request: Request) -> str:
     """
     The confirmed GitHub username of the student behind a team request.
 
-    The username comes from this cookie and from nowhere else - never from the
-    request body, a query parameter or the path. That is the same requirement
-    as §3.2 of docs/REPO_GENERATION_PLAN.md: an identity is only ever
-    established by the server-side `code -> access_token -> GET /user`
-    exchange. Accepting a username from the request would hand out access to a
-    private repository under someone else's login.
-
-    The course and lab in the cookie must match the ones in the path, so a
-    session obtained for one lab cannot act on another.
+    The username comes from the signed `student_session` cookie and from
+    nowhere else - never from the request body, a query parameter or the
+    path. That is the same requirement as §3.2 of docs/REPO_GENERATION_PLAN.md:
+    an identity is only ever established by the server-side
+    `code -> access_token -> GET /user` exchange. Accepting a username from
+    the request would hand out access to a private repository under someone
+    else's login.
 
     Raises:
         HTTPException(401): with the stable code SESSION_REQUIRED
     """
-    payload = _parse_join_session(request.cookies.get(JOIN_SESSION_COOKIE))
-    if payload is None:
+    username = student_login(request)
+    if not username:
         raise HTTPException(status_code=401, detail="SESSION_REQUIRED")
-
-    if payload.get("course_id") != course_id or payload.get("lab_id") != lab_id:
-        logger.warning(
-            "join_session for %s/%s presented for %s/%s",
-            payload.get("course_id"), payload.get("lab_id"), course_id, lab_id,
-        )
-        raise HTTPException(status_code=401, detail="SESSION_REQUIRED")
-
-    return payload["username"]
+    return username
 
 
 def _join_result_redirect(course_id: str, lab_id: str, status: str, **extra) -> str:
@@ -2070,6 +2096,136 @@ def _exchange_code_for_username(code: str, redirect_uri: str) -> str | None:
         return None
 
     return username
+
+
+# ---------------------------------------------------------------------------
+# Student session: one GitHub sign-in for every student page (quizzes, the
+# defense queue, /join and team labs, the grading form).
+# ---------------------------------------------------------------------------
+
+def _safe_frontend_path(next_path: str | None, default: str = "/") -> str:
+    """
+    A path on the frontend to return to after sign-in, or `default`.
+
+    Only a local path: "/x", never "//host", "/\\host" or a full URL - an
+    open redirect would let a link send the student to another site right
+    after a genuine GitHub sign-in.
+    """
+    if not isinstance(next_path, str) or not next_path.startswith("/"):
+        return default
+    if (
+        next_path.startswith("//")
+        or "\\" in next_path
+        or len(next_path) > STUDENT_NEXT_MAX_LENGTH
+        or not next_path.isprintable()
+    ):
+        return default
+    return next_path
+
+
+def _frontend_url(path: str, **params) -> str:
+    """FRONTEND_URL + a local path, with extra query parameters appended."""
+    url = f"{FRONTEND_URL.rstrip('/')}{path}"
+    params = {k: v for k, v in params.items() if v is not None}
+    if params:
+        url += ("&" if "?" in path else "?") + urlencode(params)
+    return url
+
+
+def _github_authorize_redirect(request: Request, purpose: str, *, headers=None, **payload) -> RedirectResponse:
+    """
+    Send the browser to github.com with a signed `state` bound to this browser.
+
+    Raises:
+        HTTPException(503): the OAuth App is not configured
+    """
+    if not GITHUB_OAUTH_CLIENT_ID or not GITHUB_OAUTH_CLIENT_SECRET:
+        logger.error("GITHUB_OAUTH_CLIENT_ID/GITHUB_OAUTH_CLIENT_SECRET is not configured")
+        raise HTTPException(status_code=503, detail="Вход через GitHub временно недоступен: OAuth App не настроен")
+    nonce = secrets.token_urlsafe(16)
+    params = {
+        "client_id": GITHUB_OAUTH_CLIENT_ID,
+        "redirect_uri": _oauth_redirect_uri(request),
+        "scope": "read:user",
+        "state": _build_oauth_state(purpose, nonce=nonce, **payload),
+    }
+    response = RedirectResponse(
+        url=f"https://github.com/login/oauth/authorize?{urlencode(params)}", headers=headers
+    )
+    response.set_cookie(
+        key=OAUTH_NONCE_COOKIE,
+        value=nonce,
+        httponly=True,
+        samesite="lax",
+        max_age=JOIN_STATE_MAX_AGE,
+        path="/",
+        secure=_cookie_secure(),
+    )
+    return response
+
+
+def _oauth_nonce_matches(request: Request, payload: dict) -> bool:
+    """The state was issued to this very browser (see OAUTH_NONCE_COOKIE)."""
+    expected = payload.get("nonce")
+    cookie = request.cookies.get(OAUTH_NONCE_COOKIE) or ""
+    if not isinstance(expected, str) or not expected or not cookie:
+        return False
+    return secrets.compare_digest(cookie.encode("utf-8"), expected.encode("utf-8"))
+
+
+def _student_login_redirect(request: Request, next_path: str) -> RedirectResponse:
+    """
+    Start the student's GitHub sign-in, returning to `next_path` on the frontend.
+
+    A student who is already signed in goes straight there.
+    """
+    next_path = _safe_frontend_path(next_path)
+    if student_login(request):
+        return RedirectResponse(url=_frontend_url(next_path))
+    return _github_authorize_redirect(request, OAUTH_PURPOSE_STUDENT, next=next_path)
+
+
+@app.get("/student/login")
+@limiter.limit("60/minute")
+def student_login_start(request: Request, next: str = "/"):
+    """The student's GitHub sign-in, once for every student page; back to `next`."""
+    return _student_login_redirect(request, next)
+
+
+def _student_oauth_callback(request: Request, code: str | None, error: str | None, payload: dict):
+    """Finish the student's sign-in: confirmed login -> student_session -> back to `next`."""
+    next_path = _safe_frontend_path(payload.get("next"))
+    if error or not code:
+        logger.info(f"Student GitHub sign-in not completed: {error or 'missing code'!r}")
+        return RedirectResponse(url=_frontend_url(next_path, login_error="access_denied"))
+    if not GITHUB_OAUTH_CLIENT_ID or not GITHUB_OAUTH_CLIENT_SECRET:
+        return RedirectResponse(url=_frontend_url(next_path, login_error="oauth_not_configured"))
+
+    login = _exchange_code_for_username(code, _oauth_redirect_uri(request))
+    if login is None:
+        return RedirectResponse(url=_frontend_url(next_path, login_error="oauth_exchange_failed"))
+
+    logger.info(f"Student sign-in: '{login}'")
+    response = RedirectResponse(url=_frontend_url(next_path))
+    _set_student_session_cookie(response, login)
+    return response
+
+
+@app.get("/student/session")
+@limiter.limit("120/minute", key_func=student_rate_key)
+def student_session_info(request: Request):
+    """Who is signed in on this browser: {"login": ... or null}."""
+    return {"login": student_login(request)}
+
+
+@app.post("/student/logout")
+@limiter.limit("20/minute", key_func=student_rate_key)
+def student_logout(request: Request):
+    """Sign the student out of every student page at once."""
+    _check_queue_origin(request)
+    response = JSONResponse(content={"status": "logged_out"})
+    response.delete_cookie(STUDENT_SESSION_COOKIE, path="/")
+    return response
 
 
 # ---------------------------------------------------------------------------
@@ -2211,22 +2367,21 @@ def secret_join_start(request: Request, token: str):
     if window.state() == STATE_NOT_OPEN:
         return _join_error(403, "JOIN_NOT_OPEN", opens_at=_iso(window.opens_at))
 
+    username = student_login(request)
+    if username:
+        response = _complete_join(course_id, lab_key, username)
+        response.headers.update(NO_REFERRER_HEADERS)
+        return response
+
     if not GITHUB_OAUTH_CLIENT_ID or not GITHUB_OAUTH_CLIENT_SECRET:
         logger.error("GITHUB_OAUTH_CLIENT_ID/GITHUB_OAUTH_CLIENT_SECRET is not configured")
         return _join_error(503, "OAUTH_NOT_CONFIGURED")
 
     # В state кладётся канонический ключ лабы, а не токен: колбэк вычислит
     # токен заново из конфига (§7.1 плана).
-    params = {
-        "client_id": GITHUB_OAUTH_CLIENT_ID,
-        "redirect_uri": _oauth_redirect_uri(request),
-        "scope": "read:user",
-        "state": _build_join_state(course_id, lab_key),
-    }
     logger.info(f"Redirecting to GitHub OAuth for secret join {course_id}/{lab_key}")
-    return RedirectResponse(
-        url=f"https://github.com/login/oauth/authorize?{urlencode(params)}",
-        headers=NO_REFERRER_HEADERS,
+    return _github_authorize_redirect(
+        request, OAUTH_PURPOSE_JOIN, headers=NO_REFERRER_HEADERS, course_id=course_id, lab_id=lab_key
     )
 
 
@@ -2267,24 +2422,18 @@ def join_lab_start(request: Request, course_id: str, lab_id: str):
     """Начинает GitHub OAuth Web Application Flow (см. §3 плана)."""
     _load_lab_for_join(course_id, lab_id)  # validate config before sending the student to GitHub
 
-    if not GITHUB_OAUTH_CLIENT_ID or not GITHUB_OAUTH_CLIENT_SECRET:
-        logger.error("GITHUB_OAUTH_CLIENT_ID/GITHUB_OAUTH_CLIENT_SECRET is not configured")
-        raise HTTPException(status_code=503, detail="Вход через GitHub временно недоступен: OAuth App не настроен")
+    # Вошедший студент (student_session) на github.com больше не ходит.
+    username = student_login(request)
+    if username:
+        return _complete_join(course_id, lab_id, username)
 
-    state = _build_join_state(course_id, lab_id)
-    params = {
-        "client_id": GITHUB_OAUTH_CLIENT_ID,
-        "redirect_uri": _oauth_redirect_uri(request),
-        "scope": "read:user",
-        "state": state,
-    }
     logger.info(f"Redirecting to GitHub OAuth for join {course_id}/{lab_id}")
-    return RedirectResponse(url=f"https://github.com/login/oauth/authorize?{urlencode(params)}")
+    return _github_authorize_redirect(request, OAUTH_PURPOSE_JOIN, course_id=course_id, lab_id=lab_id)
 
 
-# Лимит поднят с 20 до 60 в минуту: через этот же колбэк в очередь на защиту
-# входит вся группа разом в начале пары, а за прокси без --proxy-headers все
-# студенты делят одну корзину лимита (ср. /j/{token}).
+# Лимит поднят с 20 до 60 в минуту: через этот же колбэк входит вся группа
+# разом в начале пары, а за прокси без --proxy-headers все студенты делят
+# одну корзину лимита (ср. /j/{token}).
 @app.get("/join/callback")
 @limiter.limit("60/minute")
 def join_callback(
@@ -2295,16 +2444,12 @@ def join_callback(
 ):
     """
     Обрабатывает колбэк GitHub OAuth: проверяет state, получает подтверждённый
-    username, создаёт репозиторий из шаблона и чинит доступ студента (§4 плана).
+    username и завершает вход того назначения, которое записано в state
+    (§4 плана): /join, вход студента, вход преподавателя.
 
-    У OAuth App один адрес колбэка, поэтому сюда же возвращается вход в
-    очередь на защиту. State очереди подписан с другой солью: для /join это
-    чужая подпись, а state /join не примет очередь.
+    Каждый вход студента заодно выдаёт student_session - дальше квизы,
+    очередь и /join узнают его без GitHub.
     """
-    queue_state = _parse_queue_state(state)
-    if queue_state is not None:
-        return _queue_oauth_callback(request, queue_state, code, error)
-
     # course_id/lab_id are unknown until state is decoded, so a missing/invalid/
     # expired state can't redirect to the (unknown) frontend course/lab page -
     # it goes to the course/lab-agnostic /join/error page instead.
@@ -2313,25 +2458,74 @@ def join_callback(
     except HTTPException:
         return RedirectResponse(url=_join_error_redirect("invalid_state"))
 
-    if purpose == OAUTH_PURPOSE_ADMIN:
-        return _admin_oauth_callback(request, code, error)
-    if purpose == OAUTH_PURPOSE_STUDENT:
-        return _student_oauth_callback(request, code, error, payload)
+    nonce_ok = _oauth_nonce_matches(request, payload)
+    if not nonce_ok:
+        # state выдан другому браузеру (или cookie истекла) - code не меняем.
+        logger.warning(f"OAuth callback ({purpose}): state does not match the {OAUTH_NONCE_COOKIE} cookie")
+        code, error = None, "state_mismatch"
 
+    if purpose == OAUTH_PURPOSE_ADMIN:
+        response = _admin_oauth_callback(request, code, error, payload)
+    elif purpose == OAUTH_PURPOSE_STUDENT:
+        response = _student_oauth_callback(request, code, error, payload)
+    else:
+        response = _join_oauth_callback(request, code, error, payload)
+    if nonce_ok:
+        response.delete_cookie(OAUTH_NONCE_COOKIE, path="/")
+    return response
+
+
+def _join_oauth_callback(request: Request, code: str | None, error: str | None, payload: dict) -> RedirectResponse:
+    """Second half of /join/.../start: confirmed login -> student_session -> the repository."""
     course_id = payload["course_id"]
     lab_id = payload["lab_id"]
 
+    def fail(reason: str) -> RedirectResponse:
+        # Секретная лаба возвращает на /j/{token}: /join/{course}/{lab} для
+        # неё неотличим от несуществующей.
+        try:
+            _course, lab_key, lab_config, _org, _team = _load_lab_for_join(course_id, lab_id, public=False)
+        except HTTPException:
+            return RedirectResponse(url=_join_result_redirect(course_id, lab_id, "error", reason=reason))
+        return RedirectResponse(url=_result_redirect_for(course_id, lab_id, lab_key, lab_config, "error", reason=reason))
+
     if error:
-        logger.info(f"Student declined GitHub OAuth for join {course_id}/{lab_id}: {error}")
-        return RedirectResponse(url=_join_result_redirect(course_id, lab_id, "error", reason="access_denied"))
-
+        logger.info(f"Student GitHub OAuth for join {course_id}/{lab_id} not completed: {error!r}")
+        return fail("state_mismatch" if error == "state_mismatch" else "access_denied")
     if not code:
-        return RedirectResponse(url=_join_result_redirect(course_id, lab_id, "error", reason="missing_code"))
+        return fail("missing_code")
+    # Окно и конфиг - до обмена code: лабу могли закрыть или сломать, пока
+    # студент был на github.com (_complete_join проверит их ещё раз).
+    precheck = _complete_join(course_id, lab_id, None)
+    if precheck is not None:
+        return precheck
+    if not GITHUB_OAUTH_CLIENT_ID or not GITHUB_OAUTH_CLIENT_SECRET:
+        logger.error("GITHUB_OAUTH_CLIENT_ID/GITHUB_OAUTH_CLIENT_SECRET is not configured")
+        return fail("oauth_not_configured")
 
+    username = _exchange_code_for_username(code, _oauth_redirect_uri(request))
+    if username is None:
+        return fail("oauth_exchange_failed")
+
+    logger.info(f"Confirmed GitHub username '{username}' for join {course_id}/{lab_id}")
+    response = _complete_join(course_id, lab_id, username)
+    _set_student_session_cookie(response, username)
+    return response
+
+
+def _complete_join(course_id: str, lab_id: str, username: str | None) -> RedirectResponse | None:
+    """
+    Create the repository (or repair access) for a confirmed student.
+
+    Called by the OAuth callback and by /start for a student who is already
+    signed in. Every outcome is a redirect to the frontend result page.
+    With username=None only the config and the window are checked: None if
+    they let a student in, else the error redirect.
+    """
     try:
-        # public=False: for a secret lab the state is the proof that the
-        # student came through the secret link, and the window is checked
-        # right below instead.
+        # public=False: for a secret lab the state (or /j/{token}/start) is the
+        # proof that the student came through the secret link, and the window
+        # is checked right below instead.
         course_info, lab_key, lab_config, org, team_config = _load_lab_for_join(
             course_id, lab_id, public=False
         )
@@ -2352,25 +2546,16 @@ def join_callback(
         logger.info(f"Join attempt before opens-at for {course_id}/{lab_key}")
         return RedirectResponse(url=result_url("error", reason="JOIN_NOT_OPEN"))
 
-    if not GITHUB_OAUTH_CLIENT_ID or not GITHUB_OAUTH_CLIENT_SECRET:
-        logger.error("GITHUB_OAUTH_CLIENT_ID/GITHUB_OAUTH_CLIENT_SECRET is not configured")
-        return RedirectResponse(url=result_url("error", reason="oauth_not_configured"))
-
-    username = _exchange_code_for_username(code, _oauth_redirect_uri(request))
     if username is None:
-        return RedirectResponse(url=result_url("error", reason="oauth_exchange_failed"))
-
-    logger.info(f"Confirmed GitHub username '{username}' for join {course_id}/{lab_id}")
+        return None
 
     if team_config is not None:
         # A team lab creates nothing here: the student still has to pick or
-        # create a team. The confirmed username is carried onward in the
-        # signed join_session cookie (§8.1 of the team plan).
-        response = RedirectResponse(
+        # create a team, under the login of the student_session cookie
+        # (§8.1 of the team plan).
+        return RedirectResponse(
             url=_join_result_redirect(course_id, lab_id, "authenticated", username=username)
         )
-        _set_join_session_cookie(response, username, course_id, lab_id)
-        return response
 
     github_prefix = lab_config.get("github-prefix")
     template_repo = lab_config.get("template-repo")
@@ -2418,25 +2603,29 @@ def _is_teacher_of_any_course(login: str) -> bool:
     return any(is_course_teacher(course_info, login) for _course_id, course_info in iter_course_configs())
 
 
+ADMIN_DEFAULT_PAGE = "/admin/courses"
+
+
+def _safe_admin_next(next_path: str | None) -> str:
+    """A page of the admin panel to return to after sign-in (same rule as the frontend's safeAdminNext)."""
+    path = _safe_frontend_path(next_path, ADMIN_DEFAULT_PAGE)
+    return path if path.startswith("/admin/") else ADMIN_DEFAULT_PAGE
+
+
 @app.get("/admin/login/github")
 @limiter.limit("20/minute")
-def admin_login_github(request: Request):
-    """Start a teacher's sign-in through GitHub (§4.2 of the plan)."""
-    if not GITHUB_OAUTH_CLIENT_ID or not GITHUB_OAUTH_CLIENT_SECRET:
-        logger.error("GITHUB_OAUTH_CLIENT_ID/GITHUB_OAUTH_CLIENT_SECRET is not configured")
-        raise HTTPException(status_code=503, detail="Вход через GitHub временно недоступен: OAuth App не настроен")
+def admin_login_github(request: Request, next: str | None = None):
+    """
+    Start a teacher's sign-in through GitHub (§4.2 of the plan).
 
-    params = {
-        "client_id": GITHUB_OAUTH_CLIENT_ID,
-        "redirect_uri": _oauth_redirect_uri(request),
-        "scope": "read:user",
-        "state": _build_oauth_state(OAUTH_PURPOSE_ADMIN),
-    }
+    `next` - the admin page to return to, e.g. the queue page whose session
+    has expired; it travels in the signed state.
+    """
     logger.info("Redirecting to GitHub OAuth for admin sign-in")
-    return RedirectResponse(url=f"https://github.com/login/oauth/authorize?{urlencode(params)}")
+    return _github_authorize_redirect(request, OAUTH_PURPOSE_ADMIN, next=_safe_admin_next(next))
 
 
-def _admin_oauth_callback(request: Request, code: str | None, error: str | None) -> RedirectResponse:
+def _admin_oauth_callback(request: Request, code: str | None, error: str | None, payload: dict) -> RedirectResponse:
     """
     Finish a teacher's GitHub sign-in: confirmed login -> role -> admin_session.
 
@@ -2446,7 +2635,7 @@ def _admin_oauth_callback(request: Request, code: str | None, error: str | None)
     request (require_course_access), so editing `teachers` needs no re-sign-in.
     """
     if error or not code:
-        logger.info(f"Admin GitHub sign-in not completed: {error or 'missing code'}")
+        logger.info(f"Admin GitHub sign-in not completed: {error or 'missing code'!r}")
         return RedirectResponse(url=_admin_login_redirect("oauth_failed"))
 
     if not GITHUB_OAUTH_CLIENT_ID or not GITHUB_OAUTH_CLIENT_SECRET:
@@ -2468,7 +2657,7 @@ def _admin_oauth_callback(request: Request, code: str | None, error: str | None)
 
     identity = AdminIdentity(login=login, role=role, via=VIA_GITHUB)
     logger.info(f"Admin sign-in: login='{identity.login}', role={identity.role}, via={identity.via}")
-    response = RedirectResponse(url=f"{FRONTEND_URL.rstrip('/')}/admin/courses")
+    response = RedirectResponse(url=_frontend_url(_safe_admin_next(payload.get("next"))))
     _set_admin_session_cookie(response, identity)
     return response
 
@@ -2582,7 +2771,7 @@ def _team_payload(team: TeamInfo, is_mine: bool, size_max: int | None) -> dict:
 def join_lab_teams(request: Request, course_id: str, lab_id: str):
     """Список команд лабы, команда студента и лимиты (см. §8.2 плана)."""
     course_info, _lab_key, lab_config, org, team_config = _load_team_lab(course_id, lab_id)
-    username = require_join_session(request, course_id, lab_id)
+    username = require_student_session(request)
 
     registry = _team_registry()
     teams = registry.list_teams(
@@ -2633,7 +2822,7 @@ class CreateTeamRequest(BaseModel):
     Body of POST /join/{course_id}/{lab_id}/teams.
 
     There is deliberately no `username` field: the student's identity comes
-    from the signed join_session cookie and nowhere else (§6 of the plan).
+    from the signed student_session cookie and nowhere else (§6 of the plan).
     Title validation is done by hand in grading/teams.py rather than by a
     pydantic validator - FastAPI would answer its own 422 with a list of
     errors instead of the stable INVALID_TITLE code the frontend translates.
@@ -2666,7 +2855,7 @@ def _team_action_response(result, status_code: int = 200) -> JSONResponse | dict
 def create_join_team(request: Request, course_id: str, lab_id: str, body: CreateTeamRequest):
     """Создаёт команду и выдаёт доступ к её репозиторию создателю (§7.3 плана)."""
     course_info, lab_key, lab_config, org, team_config = _load_team_lab(course_id, lab_id)
-    username = require_join_session(request, course_id, lab_id)
+    username = require_student_session(request)
 
     result = _team_registry().create_team(
         course_id=course_id,
@@ -2695,7 +2884,7 @@ def join_join_team(request: Request, course_id: str, lab_id: str, slug: str):
     TEAM_SLUG_RE; из запроса имя репозитория не принимается никогда (§7.4).
     """
     course_info, lab_key, lab_config, org, team_config = _load_team_lab(course_id, lab_id)
-    username = require_join_session(request, course_id, lab_id)
+    username = require_student_session(request)
 
     result = _team_registry().join_team(
         course_id=course_id,
@@ -3203,8 +3392,6 @@ from grading.quiz_runs import (  # noqa: E402
     write_scores,
 )
 
-STUDENT_SESSION_COOKIE = "student_session"
-STUDENT_SESSION_MAX_AGE = int(os.getenv("STUDENT_SESSION_MAX_AGE", str(180 * 24 * 3600)))
 QUIZ_CODE_RE = re.compile(r"^[a-z0-9]{6}$")
 QUIZ_ID_RE = re.compile(r"^[a-z0-9-]{1,64}$")
 QUIZ_NOT_FOUND_DETAIL = "Квиз не найден или уже завершён"
@@ -3257,40 +3444,6 @@ def _quiz_format_error(e: QuizFormatError) -> JSONResponse:
     return JSONResponse(status_code=400, content={"detail": "; ".join(e.errors), "errors": e.errors})
 
 
-# -- student session ---------------------------------------------------------
-
-
-def _build_student_session(login: str) -> str:
-    payload_b64 = base64.urlsafe_b64encode(json.dumps({"login": login}).encode("utf-8")).decode("ascii")
-    return signer.sign(payload_b64.encode("ascii")).decode("ascii")
-
-
-def student_login(request: Request) -> str | None:
-    """
-    The GitHub login from the `student_session` cookie - the only source of a
-    student's identity in a quiz, as in /join (never the body or the query).
-    """
-    cookie = request.cookies.get(STUDENT_SESSION_COOKIE)
-    if not cookie:
-        return None
-    try:
-        payload_b64 = signer.unsign(cookie, max_age=STUDENT_SESSION_MAX_AGE).decode("ascii")
-        payload = json.loads(base64.urlsafe_b64decode(payload_b64.encode("ascii")))
-    except (BadSignature, ValueError, TypeError, UnicodeDecodeError):
-        return None
-    login = payload.get("login") if isinstance(payload, dict) else None
-    return login if isinstance(login, str) and login else None
-
-
-def student_rate_key(request: Request) -> str:
-    """
-    Rate-limit key for quiz actions: the student, not the address - a whole
-    lecture hall reaches the server through one NAT (§9.4).
-    """
-    login = student_login(request)
-    return f"student:{login.casefold()}" if login else get_remote_address(request)
-
-
 def _quiz_frontend_url(code: str, **params) -> str:
     query = f"?{urlencode(params)}" if params else ""
     return f"{FRONTEND_URL.rstrip('/')}/q/{code}{query}"
@@ -3299,44 +3452,11 @@ def _quiz_frontend_url(code: str, **params) -> str:
 @app.get("/quiz/login/start")
 @limiter.limit("60/minute")
 async def quiz_login_start(request: Request, code: str = ""):
-    """Sign the student in through GitHub once a semester (§6.1)."""
+    """The student's GitHub sign-in from a quiz page: the common one, back to /q/{code}."""
     code = code.lower()
     if not QUIZ_CODE_RE.match(code):
         raise HTTPException(status_code=404, detail=QUIZ_NOT_FOUND_DETAIL)
-    if not GITHUB_OAUTH_CLIENT_ID or not GITHUB_OAUTH_CLIENT_SECRET:
-        raise HTTPException(status_code=503, detail="Вход через GitHub временно недоступен: OAuth App не настроен")
-    params = {
-        "client_id": GITHUB_OAUTH_CLIENT_ID,
-        "redirect_uri": _oauth_redirect_uri(request),
-        "scope": "read:user",
-        "state": _build_oauth_state(OAUTH_PURPOSE_STUDENT, code=code),
-    }
-    return RedirectResponse(url=f"https://github.com/login/oauth/authorize?{urlencode(params)}")
-
-
-def _student_oauth_callback(request: Request, code: str | None, error: str | None, payload: dict):
-    quiz_code = str(payload.get("code", ""))
-    if not QUIZ_CODE_RE.match(quiz_code):
-        return RedirectResponse(url=_join_error_redirect("invalid_state"))
-    if error or not code or not GITHUB_OAUTH_CLIENT_ID or not GITHUB_OAUTH_CLIENT_SECRET:
-        return RedirectResponse(url=_quiz_frontend_url(quiz_code, error="oauth_failed"))
-
-    login = _exchange_code_for_username(code, _oauth_redirect_uri(request))
-    if login is None:
-        return RedirectResponse(url=_quiz_frontend_url(quiz_code, error="oauth_failed"))
-
-    logger.info(f"Quiz student sign-in: '{login}'")
-    response = RedirectResponse(url=_quiz_frontend_url(quiz_code))
-    response.set_cookie(
-        key=STUDENT_SESSION_COOKIE,
-        value=_build_student_session(login),
-        httponly=True,
-        samesite="lax",
-        max_age=STUDENT_SESSION_MAX_AGE,
-        path="/",
-        secure=_cookie_secure(),
-    )
-    return response
+    return _student_login_redirect(request, f"/q/{code}")
 
 
 # -- SSE -----------------------------------------------------------------------
@@ -3999,12 +4119,12 @@ _QUEUE_ERROR_STATUS = {
     for code in codes
 }
 
-QUEUE_OAUTH_COOKIE = "queue_oauth"
-QUEUE_OAUTH_MAX_AGE = 600
-# Подпись cookie очереди старше суток недействительна в любом случае; сам
-# вход живёт до конца дня по поясу курса (поле "e").
-QUEUE_SESSION_MAX_AGE = 24 * 3600
-QUEUE_SESSION_MIN_SECONDS = 60
+# Группа и ФИО вошедшего студента берутся из таблицы при первом обращении и
+# держатся в памяти процесса: опрос страницы очереди не читает Sheets.
+QUEUE_VIEWER_CACHE_SECONDS = 3600
+# Студент, которого нет в таблице: повторная проверка не чаще раза в минуту.
+QUEUE_VIEWER_ERROR_CACHE_SECONDS = 60
+QUEUE_VIEWER_CACHE_MAX = 5000
 # Если Sheets не ответил, для входа и списка работ годится копия таблицы не
 # старше получаса. При записи в очередь копия старше минуты не
 # подставляется: нужна актуальная ячейка.
@@ -4017,10 +4137,6 @@ ADMIN_SESSION_RENEW_AFTER_SECONDS = 600
 # Больше SQLite INTEGER не хранит: такой id заведомо ничему не соответствует.
 QUEUE_ID_MAX = 2 ** 63 - 1
 
-# Отдельные соли: state и cookie очереди нельзя выдать за state /join или
-# admin_session (и наоборот), хотя ключ у всех один - SECRET_KEY.
-queue_state_signer = TimestampSigner(SECRET_KEY, salt="defense-queue-state")
-queue_session_signer = TimestampSigner(SECRET_KEY, salt="defense-queue-session")
 
 
 @app.exception_handler(QueueError)
@@ -4307,117 +4423,94 @@ def _admin_queue_state(
     }
 
 
-# --- Student sign-in: GitHub OAuth through the shared /join/callback --------
+# --- Student identity: the shared student_session ---------------------------
 
 
-def _encode_payload(payload: dict) -> bytes:
-    return base64.urlsafe_b64encode(json.dumps(payload).encode("utf-8"))
+# (course_id, casefolded login) -> (monotonic deadline, QueueViewer | QueueError code)
+_queue_viewers: dict[tuple[str, str], tuple[float, object]] = {}
+_queue_viewers_lock = threading.Lock()
 
 
-def _decode_payload(value):
-    if isinstance(value, str):
-        value = value.encode("ascii")
-    return json.loads(base64.urlsafe_b64decode(value))
+def reset_queue_viewer_cache() -> None:
+    """Forget every resolved student (tests; a changed GitHub column)."""
+    with _queue_viewers_lock:
+        _queue_viewers.clear()
 
 
-def _course_cookie_name(prefix: str, course_id: str) -> str:
+def _forget_queue_viewer(github: str) -> None:
+    """Drop a student resolved earlier, in every course (their row has just changed)."""
+    login = normalize_login(github)
+    with _queue_viewers_lock:
+        for key in [k for k in _queue_viewers if k[1] == login]:
+            del _queue_viewers[key]
+
+
+def _queue_viewer(course_id: str, course_info: dict, github: str, now: datetime) -> QueueViewer:
     """
-    Name of a per-course cookie, different for different courses.
-
-    An id of [A-Za-z0-9_.-] goes as is (prefix_id); any other id (Cyrillic,
-    spaces) is base64url without padding after "~", which no plain id has.
-    """
-    if re.fullmatch(r"[A-Za-z0-9_.-]+", course_id):
-        return f"{prefix}_{course_id}"
-    encoded = base64.urlsafe_b64encode(course_id.encode("utf-8")).rstrip(b"=").decode("ascii")
-    return f"{prefix}~{encoded}"
-
-
-def _queue_cookie_name(course_id: str) -> str:
-    # Своя cookie на каждый курс: в очередях двух курсов студент сидит независимо.
-    return _course_cookie_name("queue_session", course_id)
-
-
-def _queue_oauth_cookie_name(course_id: str) -> str:
-    # Тоже по курсу: два входа в двух вкладках не затирают nonce друг друга.
-    return _course_cookie_name(QUEUE_OAUTH_COOKIE, course_id)
-
-
-def _parse_queue_session(cookie: str | None, course_id: str, now: datetime) -> QueueViewer | None:
-    """The student of a queue cookie, or None if it is missing, forged, expired or of another course."""
-    if not cookie:
-        return None
-    try:
-        payload = _decode_payload(queue_session_signer.unsign(cookie, max_age=QUEUE_SESSION_MAX_AGE))
-    except (BadSignature, ValueError, TypeError):
-        return None
-
-    if not isinstance(payload, dict) or payload.get("c") != course_id:
-        return None
-    github, expires = payload.get("u"), payload.get("e")
-    if not isinstance(github, str) or not github.strip():
-        return None
-    if isinstance(expires, bool) or not isinstance(expires, (int, float)) or expires <= now.timestamp():
-        return None
-    return QueueViewer(
-        github=github,
-        login=normalize_login(github),
-        group=str(payload.get("g") or ""),
-        name=str(payload.get("n") or ""),
-    )
-
-
-def _optional_queue_viewer(request: Request, course_id: str, now: datetime | None = None) -> QueueViewer | None:
-    """The signed-in student of this course, or None for an anonymous visitor."""
-    return _parse_queue_session(
-        request.cookies.get(_queue_cookie_name(course_id)), course_id, now or _queue_now()
-    )
-
-
-def require_queue_session(request: Request, course_id: str, now: datetime | None = None) -> QueueViewer:
-    """
-    The confirmed student behind a queue request.
-
-    Same rule as require_join_session: the login comes from the signed
-    cookie and from nowhere else - never from the body, a query parameter or
-    the path. The cookie must be of this course and of today.
+    The signed-in student as the queue knows them: name and group from the
+    course spreadsheet, resolved once and kept in memory.
 
     Raises:
-        QueueError: SESSION_REQUIRED
+        QueueError: STUDENT_NOT_FOUND, STUDENT_AMBIGUOUS, SHEETS_UNAVAILABLE
     """
-    viewer = _optional_queue_viewer(request, course_id, now)
+    key = (course_id, normalize_login(github))
+    clock = time.monotonic()
+    with _queue_viewers_lock:
+        cached = _queue_viewers.get(key)
+    if cached is not None and cached[0] > clock:
+        if isinstance(cached[1], QueueViewer):
+            return cached[1]
+        raise QueueError(cached[1])
+
+    try:
+        viewer = _queue_viewer_for_login(course_id, course_info, github, now)
+        entry = (clock + QUEUE_VIEWER_CACHE_SECONDS, viewer)
+    except QueueError as e:
+        if e.code == "SHEETS_UNAVAILABLE":
+            raise
+        entry = (clock + QUEUE_VIEWER_ERROR_CACHE_SECONDS, e.code)
+        viewer = None
+    with _queue_viewers_lock:
+        if len(_queue_viewers) >= QUEUE_VIEWER_CACHE_MAX:
+            _queue_viewers.clear()
+        _queue_viewers[key] = entry
     if viewer is None:
-        raise QueueError("SESSION_REQUIRED")
+        raise QueueError(entry[1])
     return viewer
 
 
-def _set_queue_session_cookie(
-    response: Response,
-    viewer: QueueViewer,
-    course_id: str,
-    tz: timezone,
-    now: datetime,
-) -> None:
-    """Sign the student in until the end of the course's day."""
-    day_end = day_start(course_day(now, tz), tz) + timedelta(days=1)
-    payload = {
-        "u": viewer.github,
-        "c": course_id,
-        "g": viewer.group,
-        "n": viewer.name,
-        "e": int(day_end.timestamp()),
-    }
-    response.set_cookie(
-        key=_queue_cookie_name(course_id),
-        value=queue_session_signer.sign(_encode_payload(payload)).decode("ascii"),
-        httponly=True,
-        samesite="lax",
-        max_age=max(int((day_end - now).total_seconds()), QUEUE_SESSION_MIN_SECONDS),
-        # Path=/: за обратным прокси backend отвечает с префиксом /api/v1,
-        # и cookie с путём /courses/... браузер туда бы не отправил.
-        path="/",
-        secure=False,
-    )
+def _optional_queue_viewer(
+    request: Request, course_id: str, course_info: dict, now: datetime | None = None
+) -> tuple[QueueViewer | None, str | None]:
+    """
+    (the signed-in student of this course or None, the reason they are not
+    recognized or None). An anonymous visitor is (None, None).
+    """
+    github = student_login(request)
+    if not github:
+        return None, None
+    try:
+        return _queue_viewer(course_id, course_info, github, now or _queue_now()), None
+    except QueueError as e:
+        return None, e.code
+
+
+def require_queue_session(request: Request, course_id: str, course_info: dict, now: datetime | None = None) -> QueueViewer:
+    """
+    The confirmed student behind a queue request.
+
+    Same rule as require_student_session: the login comes from the signed
+    student_session cookie and from nowhere else - never from the body, a
+    query parameter or the path. Group and name come from the spreadsheet.
+
+    Raises:
+        QueueError: SESSION_REQUIRED, STUDENT_NOT_FOUND, STUDENT_AMBIGUOUS,
+            SHEETS_UNAVAILABLE
+    """
+    github = student_login(request)
+    if not github:
+        raise QueueError("SESSION_REQUIRED")
+    return _queue_viewer(course_id, course_info, github, now or _queue_now())
 
 
 def _queue_rate_key(request: Request) -> str:
@@ -4426,13 +4519,12 @@ def _queue_rate_key(request: Request) -> str:
 
     A whole group often sits behind one NAT (or a proxy without
     --proxy-headers), and per-address limits would make thirty students
-    share one bucket. Only a valid signed cookie of this course counts;
-    anything else falls back to the address.
+    share one bucket. Only a valid signed student_session counts; anything
+    else falls back to the address.
     """
-    course_id = request.path_params.get("course_id")
-    viewer = _optional_queue_viewer(request, course_id) if isinstance(course_id, str) else None
-    if viewer is not None:
-        return f"qs:{viewer.login}"
+    github = student_login(request)
+    if github:
+        return f"qs:{normalize_login(github)}"
     return f"ip:{get_remote_address(request) or 'unknown'}"
 
 
@@ -4481,47 +4573,11 @@ def _check_queue_origin(request: Request) -> None:
     raise QueueError("BAD_ORIGIN")
 
 
-def _queue_result_redirect(course_id: str, status: str, **extra) -> RedirectResponse:
-    """Back to the frontend queue page (/course/:courseId/queue) after sign-in."""
-    params = {"status": status, **{k: v for k, v in extra.items() if v}}
-    base = FRONTEND_URL.rstrip("/")
-    return RedirectResponse(url=f"{base}/course/{quote(course_id, safe='')}/queue?{urlencode(params)}")
-
-
-def _parse_queue_state(state: str | None):
-    """
-    Decode the OAuth `state` of a queue sign-in, if it is one.
-
-    Returns:
-        the payload dict; ("expired", course_id) for a genuine queue state
-        older than JOIN_STATE_MAX_AGE; None for anything else (a /join
-        state, a forgery, garbage), which the regular /join flow handles
-    """
-    if not state:
-        return None
-    try:
-        payload = _decode_payload(queue_state_signer.unsign(state, max_age=JOIN_STATE_MAX_AGE))
-    except SignatureExpired as e:
-        # Подпись настоящая, но устарела: курс известен, и студента можно
-        # вернуть на страницу его очереди, а не на общую /join/error.
-        try:
-            payload = _decode_payload(e.payload)
-        except (ValueError, TypeError):
-            return None
-        if isinstance(payload, dict) and payload.get("purpose") == "queue" and isinstance(payload.get("course_id"), str):
-            return ("expired", payload["course_id"])
-        return None
-    except (BadSignature, ValueError, TypeError):
-        return None
-
-    if (
-        not isinstance(payload, dict)
-        or payload.get("purpose") != "queue"
-        or not isinstance(payload.get("course_id"), str)
-        or not isinstance(payload.get("nonce"), str)
-    ):
-        return None
-    return payload
+def _queue_page_path(course_id: str, **params) -> str:
+    """The frontend queue page (/course/:courseId/queue), as a local path."""
+    params = {k: v for k, v in params.items() if v}
+    query = f"?{urlencode(params)}" if params else ""
+    return f"/course/{quote(course_id, safe='')}/queue{query}"
 
 
 def _queue_student_record(
@@ -4584,122 +4640,36 @@ def _queue_viewer_for_login(course_id: str, course_info: dict, github: str, now:
     return QueueViewer(github=student.github, login=student.login, group=student.group, name=student.name)
 
 
-def _queue_oauth_callback(request: Request, queue_state, code: str | None, error: str | None) -> RedirectResponse:
-    """
-    Second half of the queue sign-in started by queue_login.
-
-    The login comes only from the code -> token -> GET /user exchange, the
-    name and group from the course spreadsheet. Every failure lands on the
-    queue page with status=error&reason=<code>.
-    """
-    if isinstance(queue_state, tuple):
-        _expired, course_id = queue_state
-        return _queue_result_redirect(course_id, "error", reason="state_expired")
-
-    course_id = queue_state["course_id"]
-    lab = queue_state.get("lab") if isinstance(queue_state.get("lab"), str) else None
-
-    # Nonce из state должен совпасть с cookie браузера, начавшего вход:
-    # иначе чужой code, подсунутый ссылкой, вошёл бы под чужим логином.
-    oauth_cookie = _queue_oauth_cookie_name(course_id)
-    cookie_nonce = request.cookies.get(oauth_cookie) or ""
-    if not secrets.compare_digest(cookie_nonce.encode("utf-8"), queue_state["nonce"].encode("utf-8")):
-        logger.warning(f"Queue sign-in for {course_id}: state does not match the queue_oauth cookie")
-        return _queue_result_redirect(course_id, "error", reason="state_mismatch", lab=lab)
-
-    def finish(status: str, **extra) -> RedirectResponse:
-        response = _queue_result_redirect(course_id, status, lab=lab, **extra)
-        response.delete_cookie(oauth_cookie, path="/")
-        return response
-
-    if error:
-        logger.info(f"Student declined GitHub OAuth for the defense queue of {course_id}: {error!r}")
-        return finish("error", reason="access_denied")
-    if not code:
-        return finish("error", reason="missing_code")
-
-    try:
-        course_info, settings, _source = _queue_student_context(course_id)
-    except QueueError as e:
-        return finish("error", reason=e.code)
-
-    if not GITHUB_OAUTH_CLIENT_ID or not GITHUB_OAUTH_CLIENT_SECRET:
-        logger.error("GITHUB_OAUTH_CLIENT_ID/GITHUB_OAUTH_CLIENT_SECRET is not configured")
-        return finish("error", reason="oauth_not_configured")
-
-    username = _exchange_code_for_username(code, _oauth_redirect_uri(request))
-    if username is None:
-        return finish("error", reason="oauth_exchange_failed")
-
-    now = _queue_now()
-    try:
-        viewer = _queue_viewer_for_login(course_id, course_info, username, now)
-    except QueueError as e:
-        logger.info(f"GitHub user '{username}' cannot enter the defense queue of {course_id}: {e.code}")
-        return finish("error", reason=e.code)
-
-    logger.info(f"Confirmed GitHub username '{username}' for the defense queue of {course_id}")
-    response = finish("ok")
-    _set_queue_session_cookie(response, viewer, course_id, settings.tz, now)
-    return response
-
-
 @app.get("/courses/{course_id}/queue/login")
 @limiter.limit("60/minute")
 def queue_login(request: Request, course_id: str, lab: str | None = None):
     """
-    Start the student's GitHub sign-in to the course's queue.
-
-    A browser navigation, not a fetch: problems are sent back to the queue
-    page as status=error&reason=<code>, the way the callback reports them,
-    instead of a bare JSON error in the student's tab. `lab` is only carried
-    through to preselect the lab on return.
+    The student's sign-in from the queue page: the shared GitHub sign-in,
+    back to the queue page. `lab` is only carried through to preselect the
+    lab on return. A browser navigation, not a fetch: problems land on the
+    queue page as status=error&reason=<code>.
     """
     try:
         _queue_student_context(course_id)
     except QueueError as e:
-        return _queue_result_redirect(course_id, "error", reason=e.code)
-
-    if not GITHUB_OAUTH_CLIENT_ID or not GITHUB_OAUTH_CLIENT_SECRET:
-        logger.error("GITHUB_OAUTH_CLIENT_ID/GITHUB_OAUTH_CLIENT_SECRET is not configured")
-        return _queue_result_redirect(course_id, "error", reason="oauth_not_configured")
-
-    nonce = secrets.token_urlsafe(16)
+        return RedirectResponse(url=_frontend_url(_queue_page_path(course_id, status="error", reason=e.code)))
     if lab is not None and len(lab) > QUEUE_LAB_PARAM_MAX_LENGTH:
         lab = None
-    state = queue_state_signer.sign(_encode_payload({
-        "purpose": "queue",
-        "course_id": course_id,
-        "nonce": nonce,
-        "lab": lab,
-    })).decode("ascii")
-    params = {
-        "client_id": GITHUB_OAUTH_CLIENT_ID,
-        "redirect_uri": _oauth_redirect_uri(request),
-        "scope": "read:user",
-        "state": state,
-    }
-    logger.info(f"Redirecting to GitHub OAuth for the defense queue of {course_id}")
-    response = RedirectResponse(url=f"https://github.com/login/oauth/authorize?{urlencode(params)}")
-    response.set_cookie(
-        key=_queue_oauth_cookie_name(course_id),
-        value=nonce,
-        httponly=True,
-        samesite="lax",
-        max_age=QUEUE_OAUTH_MAX_AGE,
-        path="/",
-        secure=False,
-    )
-    return response
+    try:
+        return _student_login_redirect(request, _queue_page_path(course_id, lab=lab))
+    except HTTPException:
+        return RedirectResponse(
+            url=_frontend_url(_queue_page_path(course_id, status="error", reason="oauth_not_configured"))
+        )
 
 
 @app.post("/courses/{course_id}/queue/logout")
 @limiter.limit("20/minute", key_func=_queue_rate_key)
 def queue_logout(request: Request, course_id: str):
-    """Sign the student out of the course's queue (drops the queue cookie)."""
+    """Sign the student out (of every student page: the session is shared)."""
     _check_queue_origin(request)
     response = JSONResponse(content={"status": "logged_out"})
-    response.delete_cookie(_queue_cookie_name(course_id), path="/")
+    response.delete_cookie(STUDENT_SESSION_COOKIE, path="/")
     return response
 
 
@@ -4725,14 +4695,20 @@ def queue_state(request: Request, course_id: str):
     """
     Today's queue of the course, polled by the student page.
 
-    Never reads Google Sheets or GitHub: the student's name and group come
-    from the queue cookie, everything else from the queue database.
+    Does not read Google Sheets while polling: the student's name and group
+    are resolved from the spreadsheet once and kept in memory (_queue_viewer),
+    everything else comes from the queue database. A signed-in student the
+    spreadsheet does not know gets `viewer_error` (STUDENT_NOT_FOUND, ...).
     """
     _check_queue_origin(request)
     now = _queue_now()
     course_info, settings, source = _queue_student_context(course_id)
-    viewer = _optional_queue_viewer(request, course_id, now)
-    return _student_state(course_id, course_info, settings, source, viewer, now)
+    viewer, viewer_error = _optional_queue_viewer(request, course_id, course_info, now)
+    state = _student_state(course_id, course_info, settings, source, viewer, now)
+    if viewer_error:
+        state["viewer_error"] = viewer_error
+        state["signed_in_as"] = student_login(request)
+    return state
 
 
 @app.get("/courses/{course_id}/queue/labs")
@@ -4748,7 +4724,7 @@ def queue_labs(request: Request, course_id: str):
     _check_queue_origin(request)
     now = _queue_now()
     course_info, settings, _source = _queue_student_context(course_id)
-    viewer = require_queue_session(request, course_id, now)
+    viewer = require_queue_session(request, course_id, course_info, now)
     student = _queue_student_record(
         course_info, viewer.github, allow_stale_seconds=QUEUE_ROSTER_STALE_SECONDS
     )
@@ -4783,7 +4759,7 @@ def queue_sign_up(request: Request, course_id: str, body: QueueSignupRequest):
     _check_queue_origin(request)
     now = _queue_now()
     course_info, settings, source = _queue_student_context(course_id)
-    viewer = require_queue_session(request, course_id, now)
+    viewer = require_queue_session(request, course_id, course_info, now)
 
     resolved = find_visible_lab_config(course_info, body.lab_id, now)
     if resolved is None or not resolved[1].get("short-name"):
@@ -4822,7 +4798,7 @@ def queue_leave(request: Request, course_id: str):
     _check_queue_origin(request)
     now = _queue_now()
     course_info, settings, source = _queue_student_context(course_id)
-    viewer = require_queue_session(request, course_id, now)
+    viewer = require_queue_session(request, course_id, course_info, now)
     _defense_queue().leave(course_id, viewer.login, now)
     return _student_state(course_id, course_info, settings, source, viewer, now)
 
@@ -4834,7 +4810,7 @@ def queue_skip(request: Request, course_id: str):
     _check_queue_origin(request)
     now = _queue_now()
     course_info, settings, source = _queue_student_context(course_id)
-    viewer = require_queue_session(request, course_id, now)
+    viewer = require_queue_session(request, course_id, course_info, now)
     _defense_queue().skip(course_id, viewer.login, now)
     return _student_state(course_id, course_info, settings, source, viewer, now)
 

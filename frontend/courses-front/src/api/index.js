@@ -97,7 +97,7 @@ export const getSecretJoinStartUrl = (token) =>
 // --- Командные лабораторные работы (docs/TEAM_ASSIGNMENTS_PLAN.md §8.2) ---
 //
 // Все три запроса идут с credentials: "include" - личность студента backend
-// берёт из подписанной cookie join_session, и только из неё. В dev-режиме
+// берёт из подписанной cookie student_session, и только из неё. В dev-режиме
 // фронтенд на :8080 и backend на :8000 - это разные источники, поэтому без
 // этой опции cookie не уедет (так же сделано в админке, LabList/index.jsx).
 
@@ -269,11 +269,45 @@ export const fetchLabs = async (courseId, groupId) => {
   return response.json();
 };
 
+// --- Единый вход студента через GitHub (student_session) ---
+
+// Переход всей страницей, не fetch: браузер уходит на github.com и
+// возвращается через callback backend на next (путь этого сайта).
+export const studentLoginUrl = (next) =>
+  `${API_BASE_URL}/student/login?${new URLSearchParams({ next })}`;
+
+export async function logoutStudent() {
+  const response = await fetch(`${API_BASE_URL}/student/logout`, {
+    method: "POST",
+    credentials: "include",
+  });
+  if (!response.ok) throw new Error("Не удалось выйти. Попробуйте ещё раз");
+}
+
+/**
+ * Кто вошёл и нужна ли ему форма: {login: null} - не вошёл; registered:
+ * true - логин уже в таблице этой группы (name - ФИО), false - нужна форма
+ * (group - логин привязан к строке другой группы), null - таблица не ответила.
+ */
+export async function fetchGradingIdentity(courseId, groupId) {
+  try {
+    const response = await fetch(
+      `${API_BASE_URL}/courses/${encodeURIComponent(courseId)}/groups/${encodeURIComponent(groupId)}/me`,
+      { credentials: "include" }
+    );
+    if (!response.ok) return { login: null };
+    return await response.json();
+  } catch {
+    return { login: null };
+  }
+}
+
 export const registerAndCheck = async (courseId, groupId, formData) => {
   const response = await fetch(
     `${API_BASE_URL}/courses/${courseId}/groups/${groupId}/register`,
     {
       method: "POST",
+      credentials: "include",
       headers: {
         "Content-Type": "application/json",
       },
@@ -326,10 +360,12 @@ export async function gradeLab(courseId, groupId, labId, github) {
     `${API_BASE_URL}/courses/${courseId}/groups/${groupId}/labs/${encodedLabId}/grade`,
     {
       method: "POST",
+      credentials: "include",
       headers: {
         "Content-Type": "application/json",
       },
-      body: JSON.stringify({ github }),
+      // Без github сервер берёт логин вошедшего студента (student_session).
+      body: JSON.stringify(github ? { github } : {}),
     }
   );
 
