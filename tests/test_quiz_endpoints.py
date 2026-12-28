@@ -87,8 +87,9 @@ class Recorder:
         self.reads += 1
         return self.roster
 
-    def write(self, course_info, short_name, scores):
+    def write(self, course_info, short_name, scores, comments=None):
         self.writes.append({g: [(e.login, s) for e, s in items] for g, items in scores.items()})
+        self.comments = comments
         report = {}
         for group, items in scores.items():
             if group in self.fail_groups:
@@ -362,6 +363,25 @@ class TestSnapshots:
         assert await gen.__anext__() is None
         await gen.aclose()
 
+    async def test_sse_ping_while_others_change_the_run(self, manager):
+        # Other students' answers bump the run all the time without changing this
+        # phone's view; the phone must still hear something every ping_seconds,
+        # or it cannot tell a quiet stream from a dead one.
+        run = await manager.open("os", {}, "k5", make_quiz())
+        await manager.join(run, "alice")
+        gen = manager.snapshots(run, lambda now: run.student_snapshot("alice", now), ping_seconds=0.05)
+        assert (await gen.__anext__())["state"] == "lobby"
+
+        async def churn():
+            for _ in range(40):
+                run.bump()
+                await asyncio.sleep(0.005)
+
+        task = asyncio.get_running_loop().create_task(churn())
+        assert await asyncio.wait_for(gen.__anext__(), 0.15) is None
+        await task
+        await gen.aclose()
+
 
 # ---------------------------------------------------------------------------
 # Roster
@@ -369,7 +389,8 @@ class TestSnapshots:
 
 
 class FakeWorksheet:
-    def __init__(self, title, values):
+    def __init__(self, title, values, sheet_id=7):
+        self.id = sheet_id
         self.title = title
         self.values = values
         self.updates = []
@@ -382,8 +403,16 @@ class FakeWorksheet:
 
 
 class FakeSpreadsheet:
-    def __init__(self, *sheets):
+    def __init__(self, *sheets, comment_state="ALL_SAVED"):
         self.sheets = {s.title: s for s in sheets}
+        self.requests = []
+        self.comment_state = comment_state
+
+    def batch_update(self, body):
+        self.requests.append(body)
+        if isinstance(self.comment_state, Exception):
+            raise self.comment_state
+        return {"commentUpdateState": self.comment_state}
 
     def worksheets(self):
         return list(self.sheets.values())
@@ -452,6 +481,32 @@ class TestWriteScores:
         (data, kwargs), = sheet.updates
         assert data == [{"range": "C3", "values": [["1,5"]]}]
         assert kwargs["raw"] is False
+
+    def test_comments_only_on_written_cells(self):
+        sheet = group_sheet("4431", [["1", "Иванов", "", "alice"], ["2", "Петров", "н", "bob"]])
+        spreadsheet = FakeSpreadsheet(sheet)
+        alice = RosterEntry("alice", "4431", 3, "Иванов")
+        bob = RosterEntry("bob", "4431", 4, "Петров")
+        report = write_scores(spreadsheet, "К5", {"4431": [(alice, "1"), (bob, "0")]}, ",",
+                              {"alice": "уходил", "bob": "уходил"})
+        assert report["4431"]["comments"] == 1 and report["4431"]["comment_error"] is None
+        (body,) = spreadsheet.requests
+        assert body == {"requests": [{"insertComment": {
+            "content": "уходил", "coordinate": {"sheetId": 7, "rowIndex": 2, "columnIndex": 2}}}]}
+
+    def test_failed_comment_keeps_the_score(self):
+        sheet = group_sheet("4431", [["1", "Иванов", "", "alice"]])
+        alice = RosterEntry("alice", "4431", 3, "Иванов")
+        for state in ("ALL_FAILED_UNKNOWN_REASON", RuntimeError("403 PERMISSION_DENIED")):
+            sheet.updates.clear()
+            report = write_scores(FakeSpreadsheet(sheet, comment_state=state), "К5", {"4431": [(alice, "1")]}, ",",
+                                  {"alice": "уходил"})
+            assert report["4431"]["written"] == ["alice"] and report["4431"]["error"] is None
+            assert report["4431"]["comments"] == 0 and report["4431"]["comment_error"]
+        # No comments - no extra request
+        spreadsheet = FakeSpreadsheet(group_sheet("4431", [["1", "Иванов", "", "alice"]]))
+        write_scores(spreadsheet, "К5", {"4431": [(alice, "1")]}, ",")
+        assert spreadsheet.requests == []
 
     def test_missing_column_and_broken_sheet(self):
         spreadsheet = FakeSpreadsheet(group_sheet("4431", [["1", "И", "", "a"]], with_column=False))
@@ -546,7 +601,7 @@ class TestQuizFiles:
         assert data.pop("version")
         assert data == {"id": "lecture-5", "title": "Квиз 5", "short_name": "К5", "questions": 2,
                         "max_points": "2", "seconds_per_question": 30, "reveal_seconds": 10,
-                        "variants_per_student": False, "max_variants": 2}
+                        "variants_per_student": False, "calculator": False, "max_variants": 2, "warnings": []}
         stored = (env / "quizzes" / "os" / "lecture-5.md").read_text(encoding="utf-8")
         assert stored.startswith("---\ntitle: Квиз 5\nshort-name: К5\n")
 
@@ -561,7 +616,7 @@ class TestQuizFiles:
 
     def test_format_errors_listed(self, client):
         as_teacher(client)
-        response = upload(client, text="### Вопрос 1\n**Вариант А:** Q?\n- a ✓\n- b ✓\n- c\n")
+        response = upload(client, text="### Вопрос 1\n**Вариант А:**\n- a ✓\n" + "- b\n" * 8)
         assert response.status_code == 400
         assert len(response.json()["errors"]) == 2
 
@@ -624,6 +679,8 @@ class TestRunsHttp:
         info = client.get(f"/quiz/{code}").json()
         assert info["state"] == "question" and "correct" not in info
         option = main_module.QUIZ_RUNS.get(run_id).variant(0).correct
+        typed = client.post(f"/quiz/{code}/answer", json={"question": 0, "value": "a"})
+        assert typed.status_code == 400 and typed.json()["detail"] == "WRONG_OPTION"
         assert client.post(f"/quiz/{code}/answer", json={"question": 0, "option": option}).json() == {"accepted": True}
         again = client.post(f"/quiz/{code}/answer", json={"question": 0, "option": option})
         assert again.status_code == 409 and again.json()["detail"] == "ALREADY_ANSWERED"
@@ -742,6 +799,10 @@ class TestQuizColumn:
         assert quiz_column(values, " 05.11.2026 ") == 4
         assert quiz_column(values, "Иванов") is None       # student rows are not headers
         assert quiz_column(values, "19.11.2026") is None
+        # Not a date: also found in the first row (a merged header over a group of columns)
+        assert quiz_column(values, "Посещаемость лекций") == 4
+        assert quiz_column([["", "Тест / КР"], ["№", ""]], "Тест / КР") == 2
+        assert quiz_column([["", "Тест / КР"], ["№", "Тест / КР2"]], "Тест / КР2") == 2
 
     def test_scores_go_to_the_lecture_column(self):
         sheet = self.sheet()
@@ -862,6 +923,23 @@ class TestVariantsPerStudent:
         answer = [l for l in lines if l["event"] == "answer"][0]
         assert answer["variant"] == run.variant(0, "s1").label
         assert lines[0]["variants"] == "per-student"
+
+
+def test_calculator_setting_upload_edit_and_file(client, env):
+    as_teacher(client)
+    response = upload(client, calculator="on")
+    assert response.status_code == 201 and response.json()["calculator"] is True
+    stored = (env / "quizzes" / "os" / "lecture-5.md").read_text(encoding="utf-8")
+    assert "calculator: true" in stored
+    assert client.get("/admin/courses/os/quizzes").json()[0]["calculator"] is True
+    form = {"title": "Квиз 5", "short-name": "К5", "max-points": "2", "seconds-per-question": 20,
+            "reveal-seconds": 10, "version": response.json()["version"]}
+    edited = client.put("/admin/courses/os/quizzes/lecture-5", json=form)
+    assert edited.status_code == 200 and edited.json()["calculator"] is False
+    assert "calculator" not in (env / "quizzes" / "os" / "lecture-5.md").read_text(encoding="utf-8")
+    edited = client.put("/admin/courses/os/quizzes/lecture-5", json={**form, "version": edited.json()["version"],
+                                                                     "calculator": True})
+    assert edited.json()["calculator"] is True
 
 
 def test_upload_with_variants_per_student(client):
@@ -1011,31 +1089,16 @@ class TestInRoom:
     async def run(self, manager):
         return await manager.open("os", {}, "k5", make_quiz(), in_room=True)
 
-    async def test_entry_token_lives_15_to_30_seconds(self, run, clock):
-        clock.now = 1_000_005.0          # 5 s into a 15 s slot
-        token = run.current_entry_token(clock.now)
-        assert run.check_entry_token(token, clock.now)
-        assert run.check_entry_token(token.upper(), clock.now)
-        clock.now += 15                  # next slot - still valid
-        assert run.check_entry_token(token, clock.now)
-        clock.now += 15                  # two slots later - expired
-        assert not run.check_entry_token(token, clock.now)
-        assert not run.check_entry_token("", clock.now)
-        assert not run.check_entry_token("aaaaaaaa", clock.now)
-
-    async def test_join_needs_entry_and_closes_after_first_question(self, manager, run):
-        with pytest.raises(QuizRunError) as e:
-            await manager.join(run, "alice", entry_ok=False)
-        assert (e.value.code, e.value.status) == ("ENTRY_REQUIRED", 403)
-        await manager.join(run, "alice", entry_ok=True)
+    async def test_join_closes_after_first_question(self, manager, run):
+        await manager.join(run, "alice")
         await manager.start(run)
-        await manager.join(run, "Bob", entry_ok=True)          # still question 1 - allowed
+        await manager.join(run, "Bob")                          # still question 1 - allowed
         await manager.reveal_if_due(run, 0, force=True)
         with pytest.raises(QuizRunError) as e:
-            await manager.join(run, "carol", entry_ok=True)
+            await manager.join(run, "carol")
         assert e.value.code == "JOIN_CLOSED"
-        # Already joined students reconnect without a token
-        assert (await manager.join(run, "alice", entry_ok=False)).entry.login == "alice"
+        # Already joined students reconnect at any time
+        assert (await manager.join(run, "alice")).entry.login == "alice"
 
     async def test_question_only_on_projector_answers_shuffled_on_phone(self, manager, run):
         await manager.join(run, "alice")
@@ -1053,10 +1116,10 @@ class TestInRoom:
 
     async def test_off_by_default(self, manager):
         run = await manager.open("os", {}, "k5", make_quiz())
-        await manager.join(run, "alice", entry_ok=False)
+        await manager.join(run, "alice")
         await manager.start(run)
         await manager.reveal_if_due(run, 0, force=True)
-        await manager.join(run, "Bob", entry_ok=False)           # late join is fine
+        await manager.join(run, "Bob")                           # late join is fine
         assert "text" in run.student_snapshot("alice", 0)
 
     async def test_incompatible_with_variants_per_student(self, manager):
@@ -1065,11 +1128,9 @@ class TestInRoom:
         assert (e.value.code, e.value.status) == ("IN_ROOM_WITH_VARIANTS", 400)
 
     async def test_survives_restart(self, manager, run, recorder, clock, tmp_path):
-        token = run.current_entry_token(clock.now)
         new = QuizRunManager(recorder.read, recorder.write, log_dir=str(tmp_path / "logs"), clock=clock)
         (recovered,) = await new.recover(lambda c: {})
         assert recovered.in_room is True
-        assert recovered.check_entry_token(token, clock.now)
 
 
 class TestInRoomHttp:
@@ -1081,36 +1142,14 @@ class TestInRoomHttp:
         assert response.status_code == 201
         return response.json()
 
-    def test_link_carries_current_token(self, opened):
+    def test_plain_link_and_join_without_qr(self, client, opened):
         run = main_module.QUIZ_RUNS.get(opened["run_id"])
-        assert opened["in_room"] is True
-        assert opened["link"] == f"http://public/q/{run.code}?t={run.current_entry_token(main_module.QUIZ_RUNS.clock())}"
-
-    def test_pass_from_qr_survives_sign_in(self, client, opened):
-        run = main_module.QUIZ_RUNS.get(opened["run_id"])
+        assert opened["in_room"] is True and opened["link"] == f"http://public/q/{run.code}"
         client.cookies.clear()
-        # Opened without the token (link from a chat): no entry
         info = client.get(f"/quiz/{run.code}").json()
-        assert info["entry_ok"] is False and info["in_room"] is True
-        # Scanned from the projector: a pass cookie, then sign-in, then join
-        token = run.current_entry_token(main_module.QUIZ_RUNS.clock())
-        assert client.get(f"/quiz/{run.code}", params={"t": token}).json()["entry_ok"] is True
+        assert info["in_room"] is True and info["join_open"] is True and "entry_ok" not in info
         as_student(client, "alice")
         assert client.post(f"/quiz/{run.code}/join").status_code == 200
-
-    def test_join_without_pass_is_refused(self, client, opened):
-        run = main_module.QUIZ_RUNS.get(opened["run_id"])
-        client.cookies.clear()
-        as_student(client, "alice")
-        response = client.post(f"/quiz/{run.code}/join")
-        assert response.status_code == 403 and response.json()["detail"] == "ENTRY_REQUIRED"
-
-    def test_pass_of_another_run_does_not_count(self, client, opened):
-        run = main_module.QUIZ_RUNS.get(opened["run_id"])
-        client.cookies.clear()
-        client.cookies.set("quiz_pass", main_module.signer.sign(b"other-run").decode())
-        as_student(client, "alice")
-        assert client.post(f"/quiz/{run.code}/join").status_code == 403
 
     def test_variants_quiz_refused(self, client):
         as_teacher(client)
@@ -1229,6 +1268,38 @@ class TestPacing:
         assert e.value.code == "TOO_LATE"
         with pytest.raises(QuizRunError):
             await manager.end_question(run)             # not in a question any more
+
+    async def test_refused_answers_are_logged_with_reason(self, manager, clock, recorder, tmp_path):
+        # A number the server did not take, a tap after the deadline, a second
+        # answer, an answer to a question no longer asked - all in the log for
+        # regrading, none counted by replay.
+        run = await manager.open("os", {}, "k6", make_typed_quiz())
+        await manager.join(run, "alice")
+        await manager.start(run)
+        await manager.reveal_if_due(run, 0, force=True)
+        await manager.next(run)                                   # question 2 - number
+        with pytest.raises(QuizRunError):
+            await manager.answer(run, "alice", 1, value="минус 5")
+        assert await manager.answer(run, "alice", 1, value="0.667") is True
+        with pytest.raises(QuizRunError):
+            await manager.answer(run, "alice", 1, value="0.7")
+        with pytest.raises(QuizRunError):
+            await manager.answer(run, "alice", 99, value="1")     # out of range: logged, no crash
+        await manager.reveal_if_due(run, 1, force=True)
+        with pytest.raises(QuizRunError):
+            await manager.answer(run, "alice", 1, value="1")
+        await manager.next(run)
+        with pytest.raises(QuizRunError):
+            await manager.answer(run, "alice", 1, value="2")      # the next question is on
+        lines = [json.loads(l) for l in open(run.log.path, encoding="utf-8")]
+        refused = [(l["question"], l.get("value"), l["reason"], l["current"]) for l in lines
+                   if l["event"] == "answer" and l["accepted"] is False]
+        assert refused == [(1, "минус 5", "BAD_NUMBER", 1), (1, "0.7", "ALREADY_ANSWERED", 1),
+                           (99, "1", "WRONG_QUESTION", 1), (1, "1", "TOO_LATE", 1), (1, "2", "WRONG_QUESTION", 2)]
+        assert all(l["login"] == "alice" for l in lines if l["event"] == "answer")
+        restarted = QuizRunManager(recorder.read, recorder.write, log_dir=str(tmp_path / "logs"), clock=clock)
+        (recovered,) = await restarted.recover(lambda course_id: {"name": course_id, "google": {"spreadsheet": "s"}})
+        assert recovered.participants["alice"].answers == {1: "0.667"}
 
     async def test_hold(self, manager):
         run = await manager.open("os", {}, "k5", make_quiz())
@@ -1426,3 +1497,585 @@ class TestLeaderboardHttp:
         upload(client)
         info = client.post("/admin/courses/os/quizzes/lecture-5/runs", json={"leaderboard": False}).json()
         assert main_module.QUIZ_RUNS.get(info["run_id"]).leaderboard is False
+
+
+# ---------------------------------------------------------------------------
+# Question kinds (docs/QUIZ_QUESTION_TYPES_PLAN.md): multiple choice, number, text
+# ---------------------------------------------------------------------------
+
+TYPED_BANK = """# Типы
+
+### Вопрос 1 — множественный, 25%
+Какие?
+- a ✓
+- b ✓
+- c
+- d
+
+### Вопрос 2 — число, 25%, 60 с
+Сколько?
+- 2/3 ≈ **0.667** ✓
+
+### Вопрос 3 — термин, 25%
+Как называется?
+- **зомби** ✓
+- zombie ✓
+
+### Вопрос 4 — одиночный, 25%
+Один?
+- a
+- b ✓
+- c
+- d
+"""
+
+
+def make_typed_quiz():
+    return parse_quiz(TYPED_BANK, {"short-name": "К6", "max-points": 4, "seconds-per-question": 20})
+
+
+@pytest.mark.anyio
+class TestQuestionKinds:
+    @pytest.fixture
+    async def run(self, manager):
+        run = await manager.open("os", {}, "k6", make_typed_quiz())
+        for login in ("alice", "Bob", "carol"):
+            await manager.join(run, login)
+        await manager.start(run)
+        return run
+
+    async def test_multiple_choice_partial_and_distribution(self, manager, run, clock):
+        assert await manager.answer(run, "alice", 0, options=[1, 0]) is True
+        assert await manager.answer(run, "Bob", 0, options=[0]) is False
+        assert await manager.answer(run, "carol", 0, options=[0, 2]) is False
+        student = run.student_snapshot("Bob", clock.now)
+        assert student["kind"] == "multiple" and len(student["options"]) == 4
+        assert "correct" not in student and student["answer"] == [0]
+        await manager.reveal_if_due(run, 0, force=True)
+        student = run.student_snapshot("Bob", clock.now)
+        assert student["correct"] == [0, 1] and student["credit"] == 0.5
+        assert student["answered_correctly"] is False
+        projector = run.projector_snapshot(clock.now)
+        assert projector["distribution"] == [3, 1, 1, 0] and projector["correct"] == [0, 1]
+        assert run.participants["bob"].credit == {0: 0.5}
+        assert run.score_of(run.participants["bob"]) == 0.5
+        # Partial points count in the standings
+        assert [p.entry.login for _, p, _, _ in run.ranking()] == ["alice", "Bob", "carol"]
+
+    async def test_number_has_own_time_and_tolerance(self, manager, run, clock):
+        await manager.reveal_if_due(run, 0, force=True)
+        await manager.next(run)
+        assert run.deadline == clock.now + 60
+        student = run.student_snapshot("alice", clock.now)
+        assert student["kind"] == "number" and "options" not in student
+        assert student["precision"] == {"decimals": 3} and student["seconds"] == 60
+        clock.now += 50  # past the quiz's 20 s, within the question's 60 s
+        with pytest.raises(QuizRunError) as e:
+            await manager.answer(run, "alice", 1, value="2/3")
+        assert e.value.code == "BAD_NUMBER"
+        assert await manager.answer(run, "alice", 1, value="0,6667") is True  # the attempt was not spent
+        assert await manager.answer(run, "Bob", 1, value="0.67") is False
+        assert await manager.answer(run, "carol", 1, value="0,670") is False
+        await manager.reveal_if_due(run, 1, force=True)
+        projector = run.projector_snapshot(clock.now)
+        assert projector["correct"] == "0.667" and projector["right"] == 1
+        assert projector["wrong_numbers"] == [{"value": "0.67", "count": 2}]
+        assert "options" not in projector
+
+    async def test_text_answers_not_on_projector(self, manager, run, clock):
+        for i in range(2):
+            await manager.reveal_if_due(run, i, force=True)
+            await manager.next(run)
+        assert await manager.answer(run, "alice", 2, value="Zombie.") is True
+        assert await manager.answer(run, "Bob", 2, value="что-то") is False
+        await manager.reveal_if_due(run, 2, force=True)
+        projector = run.projector_snapshot(clock.now)
+        assert projector["correct"] == "зомби" and projector["right"] == 1
+        assert "что-то" not in json.dumps(projector, ensure_ascii=False)
+        assert run.student_snapshot("Bob", clock.now)["answer"] == "что-то"
+
+    async def test_wrong_field_for_kind(self, manager, run):
+        for kwargs in ({"option": 0}, {"value": "a"}, {"options": [7]}):
+            with pytest.raises(QuizRunError) as e:
+                await manager.answer(run, "alice", 0, **kwargs)
+            assert e.value.code == "WRONG_OPTION" and e.value.status == 400
+        assert await manager.answer(run, "alice", 0, options=[0, 1]) is True
+
+    async def test_recovery_keeps_typed_answers_and_shares(self, manager, run, recorder, clock, tmp_path):
+        await manager.answer(run, "Bob", 0, options=[0])
+        await manager.reveal_if_due(run, 0, force=True)
+        await manager.next(run)
+        clock.now += 30
+        await manager.answer(run, "alice", 1, value="0.667")
+        new = QuizRunManager(recorder.read, recorder.write, log_dir=str(tmp_path / "logs"), clock=clock)
+        (recovered,) = await new.recover(lambda c: {"name": c})
+        assert recovered.deadline == run.deadline
+        assert recovered.participants["bob"].answers == {0: [0]}
+        assert recovered.participants["bob"].credit == {0: 0.5}
+        assert recovered.participants["alice"].answers == {1: "0.667"}
+        assert recovered.participants["alice"].answer_seconds[1] == 30
+
+
+EIGHT_BANK = """# Восемь
+
+### Вопрос 1 — восемь вариантов, 50%
+Какой?
+- o0
+- o1
+- o2
+- o3
+- o4
+- o5
+- o6
+- o7 ✓
+
+### Вопрос 2 — да или нет, 50%
+Верно?
+- да ✓
+- нет
+"""
+
+
+@pytest.mark.anyio
+async def test_eight_and_two_options(manager, clock):
+    quiz = parse_quiz(EIGHT_BANK, {"short-name": "К8", "max-points": 2, "seconds-per-question": 20})
+    run = await manager.open("os2", {}, "k8", quiz)
+    await manager.join(run, "alice")
+    await manager.join(run, "Bob")
+    await manager.start(run)
+    student = run.student_snapshot("alice", clock.now)
+    assert sorted(o["id"] for o in student["options"]) == list(range(8))
+    assert await manager.answer(run, "alice", 0, option=7) is True
+    assert await manager.answer(run, "Bob", 0, option=3) is False
+    await manager.reveal_if_due(run, 0, force=True)
+    projector = run.projector_snapshot(clock.now)
+    assert [o["letter"] for o in projector["options"]] == list("ABCDEFGH")
+    assert projector["correct"] == 7 and projector["distribution"] == [0, 0, 0, 1, 0, 0, 0, 1]
+    await manager.next(run)
+    assert len(run.student_snapshot("Bob", clock.now)["options"]) == 2
+    assert await manager.answer(run, "Bob", 1, option=1) is False
+    with pytest.raises(QuizRunError) as e:
+        await manager.answer(run, "alice", 1, option=2)
+    assert e.value.code == "WRONG_OPTION"
+
+
+POOL_BANK = """# Пул
+
+### Тема 1, ×3
+""" + "".join(f"**Вопрос {n}:** Q{n}?\n- a ✓\n- b\n- c\n- d\n" for n in range(1, 6)) + """
+### Тема 2
+Один?
+- a ✓
+- b
+- c
+- d
+"""
+
+
+def make_pool_quiz(per_student):
+    return parse_quiz(POOL_BANK, {"short-name": "К7", "max-points": 4, "variants-per-student": per_student})
+
+
+@pytest.mark.anyio
+class TestPools:
+    async def test_shared_run_asks_different_questions_of_the_pool(self, manager):
+        for _ in range(10):
+            run = await manager.open("os1", {}, "k7", make_pool_quiz(False))
+            assert len(set(run.variant_choice[:3])) == 3
+            await manager.cancel(run)
+
+    async def test_each_student_gets_own_different_questions(self, manager, recorder, clock):
+        logins = [f"s{n}" for n in range(30)]
+        recorder.roster = roster_of(*logins, read_at=clock.now)
+        run = await manager.open("os1", {}, "k7", make_pool_quiz(True))
+        sets = set()
+        for login in logins:
+            picked = [run.variant_index(i, login) for i in range(3)]
+            assert len(set(picked)) == 3, picked
+            assert picked == [run.variant_index(i, login.upper()) for i in range(3)]  # stable
+            sets.add(tuple(picked))
+        assert len(sets) > 10
+        assert run.projector_snapshot(clock.now)["total"] == 4
+
+
+# ---------------------------------------------------------------------------
+# Leaving the page during a question; teacher-only results
+
+
+@pytest.mark.anyio
+class TestAway:
+    @pytest.fixture
+    async def run(self, manager):
+        run = await manager.open("os", {}, "lecture-5", make_quiz())
+        for login in ("alice", "Bob"):
+            await manager.join(run, login)
+        return run
+
+    async def test_comment_text_goes_to_the_writer(self, manager, run, clock, recorder):
+        await manager.start(run)
+        clock.now += 2
+        await manager.focus(run, "Bob", True)
+        clock.now += 6.4
+        await manager.focus(run, "Bob", False)
+        await manager.finish(run)
+        await settle()
+        assert set(recorder.comments) == {"Bob"}
+        assert recorder.comments["Bob"].endswith("- В1: 1× 6 с. Всего 1×, 6 с.")
+        assert run.write_report["4431"]["comments"] == 0  # the fake writer adds none
+
+    async def test_counts_only_during_an_unanswered_question(self, manager, run, clock):
+        await manager.focus(run, "alice", True)        # lobby - not counted
+        await manager.focus(run, "alice", False)
+        await manager.start(run)
+        clock.now += 2
+        await manager.focus(run, "alice", True)
+        clock.now += 5
+        await manager.focus(run, "alice", False)
+        await manager.focus(run, "alice", True)        # second time, closed by the answer
+        clock.now += 1
+        await manager.answer(run, "alice", 0, run.variant(0).correct)
+        await manager.focus(run, "alice", True)        # after the answer - not counted
+        clock.now += 3
+        await manager.focus(run, "alice", False)
+        alice = run.participants["alice"]
+        assert alice.away_count == {0: 2} and alice.away_seconds == {0: 6.0}
+        assert "away" not in json.dumps(run.student_snapshot("alice", clock.now))
+        assert "away" not in json.dumps(run.projector_snapshot(clock.now))
+
+    async def test_away_close_closes_the_question(self, manager, clock, tmp_path):
+        run = await manager.open("os", {}, "lecture-5", make_quiz(), away_close=True)
+        for login in ("alice", "Bob", "carol"):
+            await manager.join(run, login)
+        assert run.student_snapshot("alice", clock.now)["focus_rule"] is True
+        await manager.start(run)
+        right = run.variant(0).correct
+        # Short trips add up: 1.5 + 1.6 s >= 3 s closes the question
+        for seconds in (1.5, 1.6):
+            await manager.focus(run, "Bob", True)
+            clock.now += seconds
+            await manager.focus(run, "Bob", False)
+        version = run.version
+        assert run.student_snapshot("Bob", clock.now)["closed"] is True
+        with pytest.raises(QuizRunError) as e:
+            await manager.answer(run, "Bob", 0, right)
+        assert e.value.code == "AWAY_CLOSED" and run.version > version
+        # Under the threshold - the answer counts
+        await manager.focus(run, "alice", True)
+        clock.now += 2.5
+        await manager.focus(run, "alice", False)
+        assert "closed" not in run.student_snapshot("alice", clock.now)
+        assert await manager.answer(run, "alice", 0, right) is True
+        # Still away when answering (the return was not received): counted up to the answer
+        await manager.focus(run, "carol", True)
+        clock.now += 4
+        with pytest.raises(QuizRunError):
+            await manager.answer(run, "carol", 0, right)
+        # The next question is open again
+        await manager.reveal_if_due(run, 0, force=True)
+        await manager.next(run)
+        assert "closed" not in run.student_snapshot("Bob", clock.now)
+        assert await manager.answer(run, "Bob", 1, run.variant(1).correct) is True
+        await manager.finish(run)
+        await settle()
+        from grading.quiz_results import find_run_log, load_run, results_csv
+        past = load_run(find_run_log(str(tmp_path / "logs"), run.run_id)[1])
+        assert past.away_close and past.answer_closed(past.participants["bob"], 0)
+        assert "закрыт: уход" in results_csv(past)
+
+    async def test_away_close_spares_number_questions(self, manager, clock):
+        # A calculation needs the phone's calculator: on a number question leaving is
+        # recorded, the answer stays open; the next (choice) question closes as usual.
+        run = await manager.open("os", {}, "k6", make_typed_quiz(), away_close=True)
+        await manager.join(run, "alice")
+        await manager.start(run)
+        await manager.reveal_if_due(run, 0, force=True)
+        await manager.next(run)                      # question 2 - number
+        assert run.variant(1).kind == "number" and not run.away_closes(1) and run.away_closes(0)
+        await manager.focus(run, "alice", True)
+        clock.now += 20
+        await manager.focus(run, "alice", False)
+        snap = run.student_snapshot("alice", clock.now)
+        assert snap["focus_rule"] is True and snap["number_open"] is True and "closed" not in snap
+        assert await manager.answer(run, "alice", 1, value="0.667") is True
+        alice = run.participants["alice"]
+        assert alice.away_count == {1: 1} and alice.away_seconds == {1: 20.0}
+        from grading.quiz_results import results_csv
+        assert "уход 1× 20,0 с" in results_csv(run)
+        await manager.reveal_if_due(run, 1, force=True)
+        await manager.next(run)                      # question 3 - text: closes
+        await manager.focus(run, "alice", True)
+        clock.now += 4
+        await manager.focus(run, "alice", False)
+        assert run.student_snapshot("alice", clock.now)["closed"] is True
+
+    async def test_number_open_only_with_number_questions(self, manager):
+        # The lobby mentions the calculator only when the quiz has a number question
+        typed = await manager.open("os1", {}, "k7", make_typed_quiz(), away_close=True)
+        assert typed.student_snapshot(None, 0)["number_open"] is True
+        plain = await manager.open("os2", {}, "k8", make_quiz(), away_close=True)
+        snap = plain.student_snapshot(None, 0)
+        assert snap["focus_rule"] is True and "number_open" not in snap
+        off = await manager.open("os3", {}, "k9", make_typed_quiz())
+        assert "number_open" not in off.student_snapshot(None, 0)
+
+    async def test_calculator_brings_the_rule_back_to_number_questions(self, manager, clock, recorder, tmp_path):
+        # With the calculator on the page there is no reason to leave it: number questions close too
+        quiz = parse_quiz(TYPED_BANK, {"short-name": "К6", "max-points": 4, "calculator": True})
+        assert quiz.settings.calculator is True
+        run = await manager.open("os", {}, "k6", quiz, away_close=True)
+        await manager.join(run, "alice")
+        lobby = run.student_snapshot("alice", clock.now)
+        assert lobby["focus_rule"] is True and "number_open" not in lobby
+        await manager.start(run)
+        assert "calculator" not in run.student_snapshot("alice", clock.now)   # choice question
+        await manager.reveal_if_due(run, 0, force=True)
+        await manager.next(run)                      # question 2 - number
+        assert run.away_closes(1)
+        assert run.student_snapshot("alice", clock.now)["calculator"] is True
+        await manager.focus(run, "alice", True)
+        clock.now += 4
+        await manager.focus(run, "alice", False)
+        assert run.student_snapshot("alice", clock.now)["closed"] is True
+        with pytest.raises(QuizRunError) as e:
+            await manager.answer(run, "alice", 1, value="0.667")
+        assert e.value.code == "AWAY_CLOSED"
+        # The setting is in the logged quiz text: a recovered run keeps it
+        restarted = QuizRunManager(recorder.read, recorder.write, log_dir=str(tmp_path / "logs"), clock=clock)
+        (recovered,) = await restarted.recover(lambda course_id: {"name": course_id, "google": {"spreadsheet": "s"}})
+        assert recovered.quiz.settings.calculator is True and recovered.away_closes(1)
+
+    async def test_calculator_without_away_close(self, manager, clock):
+        quiz = parse_quiz(TYPED_BANK, {"short-name": "К6", "max-points": 4, "calculator": True})
+        run = await manager.open("os", {}, "k6", quiz)
+        await manager.join(run, "alice")
+        await manager.start(run)
+        await manager.reveal_if_due(run, 0, force=True)
+        await manager.next(run)
+        snap = run.student_snapshot("alice", clock.now)
+        assert snap["calculator"] is True and snap["focus_rule"] is False and not run.away_closes(1)
+
+    async def test_without_away_close_nothing_closes(self, manager, run, clock):
+        await manager.start(run)
+        await manager.focus(run, "Bob", True)
+        clock.now += 10
+        await manager.focus(run, "Bob", False)
+        assert run.student_snapshot("Bob", clock.now)["focus_rule"] is False
+        assert await manager.answer(run, "Bob", 0, run.variant(0).correct) is True
+
+    async def test_absence_closed_by_the_deadline(self, manager, run, clock):
+        await manager.start(run)
+        clock.now += 15
+        await manager.focus(run, "Bob", True)
+        clock.now += 100                               # never came back
+        await manager.reveal_if_due(run, 0)
+        bob = run.participants["bob"]
+        assert bob.away_count == {0: 1} and bob.away_seconds == {0: 6.0}  # 20 s + 1 s grace - 15 s
+        await manager.focus(run, "Bob", False)        # late return - nothing more
+        assert bob.away_count == {0: 1}
+
+    async def test_not_joined(self, manager, run):
+        with pytest.raises(QuizRunError) as e:
+            await manager.focus(run, "carol", True)
+        assert e.value.code == "NOT_JOINED"
+
+    async def test_recovered_and_in_results(self, manager, run, clock, recorder, tmp_path):
+        from grading.quiz_results import find_run_log, list_runs, load_run, results_csv
+        await manager.start(run)
+        clock.now += 3
+        await manager.focus(run, "Bob", True)
+        clock.now += 4
+        await manager.focus(run, "Bob", False)
+        await manager.answer(run, "Bob", 0, run.variant(0).correct)
+        await manager.finish(run)
+        await settle()
+
+        log_dir = str(tmp_path / "logs")
+        course_id, path = find_run_log(log_dir, run.run_id)
+        assert course_id == "os"
+        past = load_run(path)
+        bob = past.participants["bob"]
+        assert bob.away_count == {0: 1} and bob.away_seconds == {0: 4.0}
+        assert bob.answer_seconds[0] == 7.0 and past.state == "finished"
+
+        lines = results_csv(past).lstrip("﻿").splitlines()
+        assert lines[0].startswith("Группа;ФИО;GitHub;Баллы;Верно;Отвечено;Среднее время ответа, с;"
+                                   "Уходов со страницы;Вне страницы, с;В1;В2")
+        bob_row = next(line for line in lines if ";Bob;" in line).split(";")
+        assert bob_row[3:9] == ["1", "1 из 1", "1", "7,0", "1", "4,0"]
+        assert bob_row[9] == "1 · 7,0 с · уход 1× 4,0 с" and bob_row[10] == ""
+        alice_row = next(line for line in lines if ";alice;" in line).split(";")
+        assert alice_row[3:9] == ["0", "0 из 1", "0", "", "0", "0,0"] and alice_row[9] == "—"
+
+        runs = list_runs(log_dir, "os", "lecture-5")
+        assert [(r["run_id"], r["state"], r["participants"]) for r in runs] == [(run.run_id, "finished", 2)]
+        assert list_runs(log_dir, "os", "other") == []
+        assert find_run_log(log_dir, "../../etc/passwd") is None
+
+
+class TestResultsHttp:
+    def test_focus_and_results(self, client, run_info):
+        code, run_id = run_info["code"], run_info["run_id"]
+        teacher_cookie = client.cookies.get("admin_session")
+        client.cookies.clear()
+        assert client.post(f"/quiz/{code}/focus", json={"away": True}).status_code == 401
+        as_student(client, "alice")
+        assert client.post(f"/quiz/{code}/focus", json={"away": True}).status_code == 409
+        client.post(f"/quiz/{code}/join")
+        assert client.post(f"/quiz/{code}/focus", json={"away": True}).json() == {"ok": True}
+        # A student cannot download the results
+        assert client.get(f"/admin/quiz-runs/{run_id}/results.csv").status_code == 401
+
+        client.cookies.set("admin_session", teacher_cookie)
+        client.post(f"/admin/quiz-runs/{run_id}/finish")
+        response = client.get(f"/admin/quiz-runs/{run_id}/results.csv")
+        assert response.status_code == 200
+        assert response.headers["content-type"].startswith("text/csv")
+        assert "attachment" in response.headers["content-disposition"]
+        assert ";alice;" in response.content.decode("utf-8")
+
+        runs = client.get("/admin/courses/os/quizzes/lecture-5/runs").json()["runs"]
+        assert [r["run_id"] for r in runs] == [run_id]
+
+        # Gone from memory - rebuilt from the log
+        main_module.QUIZ_RUNS.runs.clear()
+        again = client.get(f"/admin/quiz-runs/{run_id}/results.csv")
+        assert again.status_code == 200 and again.content == response.content
+
+    def test_foreign_course_is_404(self, client, run_info):
+        run_id = run_info["run_id"]
+        as_teacher(client, AdminIdentity(login="bob-t", role="teacher", via="github"))
+        assert client.get(f"/admin/quiz-runs/{run_id}/results.csv").status_code == 404
+        main_module.QUIZ_RUNS.runs.clear()
+        assert client.get(f"/admin/quiz-runs/{run_id}/results.csv").status_code == 404
+        assert client.get("/admin/courses/os/quizzes/lecture-5/runs").status_code == 404
+        assert client.get("/admin/quiz-runs/zzz/results.csv").status_code == 404
+
+
+ANSWER_POOL_BANK = """# Пул ответов
+
+### Вопрос 1 — файловые вызовы, 100%
+Какой системный вызов работает с файловым дескриптором?
+
+**Правильные:**
+- read
+- write
+- lseek
+
+**Неправильные:**
+- fork
+- kill
+- wait
+- brk
+- getpid
+- exec
+- mmap
+- pipe
+- signal
+"""
+
+
+@pytest.mark.anyio
+async def test_answer_pool_run(manager, clock, tmp_path, recorder):
+    quiz = parse_quiz(ANSWER_POOL_BANK, {"short-name": "К9", "max-points": 1, "seconds-per-question": 20})
+    run = await manager.open("os3", {}, "k9", quiz)
+    for login in ("alice", "Bob", "carol"):
+        await manager.join(run, login)
+    await manager.start(run)
+    variant = run.variant(0, "alice")
+    sets = {}
+    for login in ("alice", "Bob", "carol"):
+        snap = run.student_snapshot(login, clock.now)
+        ids = [o["id"] for o in snap["options"]]
+        assert len(ids) == 4 and len([o for o in ids if o in variant.correct_options]) == 1
+        assert snap["kind"] == "single" and "correct" not in snap
+        assert ids == [o["id"] for o in run.student_snapshot(login, clock.now)["options"]]   # stable
+        sets[login] = ids
+    projector = run.projector_snapshot(clock.now)
+    assert projector["pool"] is True and "options" not in projector
+
+    right = next(o for o in sets["alice"] if o in variant.correct_options)
+    assert await manager.answer(run, "alice", 0, right) is True
+    bob_wrong = next(o for o in sets["Bob"] if o not in variant.correct_options)
+    assert await manager.answer(run, "Bob", 0, bob_wrong) is False
+    foreign = next(o for o in range(len(variant.options)) if o not in sets["carol"])
+    with pytest.raises(QuizRunError) as e:
+        await manager.answer(run, "carol", 0, foreign)
+    assert e.value.code == "WRONG_OPTION"
+
+    await manager.reveal_if_due(run, 0, force=True)
+    assert run.student_snapshot("alice", clock.now)["correct"] == right
+    bob = run.student_snapshot("Bob", clock.now)
+    assert bob["correct"] in sets["Bob"] and bob["correct"] in variant.correct_options
+    projector = run.projector_snapshot(clock.now)
+    assert projector["correct_texts"] == ["read", "write", "lseek"] and projector["right"] == 1
+    assert "distribution" not in projector
+
+    # The same sets after a restart
+    await manager.finish(run)
+    await settle()
+    from grading.quiz_results import find_run_log, load_run
+    past = load_run(find_run_log(str(tmp_path / "logs"), run.run_id)[1])
+    assert past.option_order("Bob", 0) == run.option_order("Bob", 0)
+    assert past.participants["alice"].credit == {0: 1.0}
+
+
+VALUES_TABLE_BANK = """# Т
+### Вопрос 1 — номер страницы, 60 с
+Страница {размер} КиБ, адрес {адрес}. Номер?
+
+**Значения:**
+| размер | адрес | ответ |
+|---|---|---|
+| 4 | 0x1000 | 1 |
+| 4 | 0x2000 | 2 |
+| 4 | 0x3000 | 3 |
+"""
+
+
+@pytest.mark.anyio
+async def test_values_table_run(manager, clock, tmp_path, recorder):
+    recorder.roster = roster_of("alice", "Bob", "carol", "dave")
+    quiz = parse_quiz(VALUES_TABLE_BANK, {"short-name": "К9", "max-points": 1, "seconds-per-question": 20})
+    run = await manager.open("os3", {}, "k9", quiz, in_room=True)
+    for login in ("alice", "Bob", "carol", "dave"):
+        await manager.join(run, login)
+    await manager.start(run)
+    rows = {}
+    for login in ("alice", "Bob", "carol", "dave"):
+        snap = run.student_snapshot(login, clock.now)
+        assert "text" not in snap and snap["kind"] == "number" and "correct" not in snap
+        assert snap["values"][0]["name"] == "размер"
+        rows[login] = snap["values"][1]["value"]
+    assert len({rows["alice"], rows["Bob"], rows["carol"]}) == 3   # no repeats while rows last
+    assert rows["dave"] == rows["alice"]                             # the 4th wraps around
+    projector = run.projector_snapshot(clock.now)
+    assert projector["table"] is True and projector["text"] == "Страница [размер] КиБ, адрес [адрес]. Номер?"
+
+    alice_answer = rows["alice"][2]   # 0x2000 -> 2
+    assert await manager.answer(run, "alice", 0, value=alice_answer) is True
+    bob_wrong = "3" if rows["Bob"] != "0x3000" else "1"
+    assert await manager.answer(run, "Bob", 0, value=bob_wrong) is False
+
+    await manager.reveal_if_due(run, 0, force=True)
+    assert run.student_snapshot("alice", clock.now)["correct"] == alice_answer
+    projector = run.projector_snapshot(clock.now)
+    assert projector["right"] == 1 and "correct" not in projector and "wrong_numbers" not in projector
+
+    await manager.finish(run)
+    await settle()
+    from grading.quiz_results import find_run_log, load_run
+    past = load_run(find_run_log(str(tmp_path / "logs"), run.run_id)[1])
+    assert past.student_variant(0, "carol").values == run.student_variant(0, "carol").values
+    assert past.participants["alice"].credit == {0: 1.0}
+
+
+@pytest.mark.anyio
+async def test_values_table_outside_room(manager, clock, recorder):
+    recorder.roster = roster_of("alice")
+    quiz = parse_quiz(VALUES_TABLE_BANK, {"short-name": "К9", "max-points": 1, "seconds-per-question": 20})
+    run = await manager.open("os3", {}, "k9", quiz)
+    await manager.start(run)
+    assert "values" not in run.student_snapshot("alice", clock.now)   # not joined: no row
+    await manager.join(run, "alice")
+    snap = run.student_snapshot("alice", clock.now)
+    assert snap["text"].startswith("Страница 4 КиБ, адрес 0x") and snap["precision"] == {"decimals": 0}

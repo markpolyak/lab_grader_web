@@ -322,12 +322,7 @@ export const LabList = ({ courseId, onBack }) => {
   return (
     <Container>
       <Panel>
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
-          <BackButton onClick={onBack}>{t("adminLabs.back")}</BackButton>
-          <MuiButton variant="outlined" href={`/admin/courses/${encodeURIComponent(courseId)}/quizzes`}>
-            {t("quizAdmin.title")}
-          </MuiButton>
-        </div>
+        <BackButton onClick={onBack}>{t("adminLabs.back")}</BackButton>
         <PageTitle>
           {courseName
             ? t("adminLabs.titleWithCourse", { course: courseName })

@@ -10,6 +10,7 @@ import { JoinLab } from "./components/JoinLab";
 import { LabListWrapper as AdminLabListWrapper } from "./components/admin/LabList/labListWrapper";
 import { QuizList } from "./components/admin/QuizList";
 import { QuizProjector } from "./components/admin/QuizProjector";
+import { ScoreImport } from "./components/admin/ScoreImport";
 import { QuizStudent } from "./components/quiz-student";
 
 function App() {
@@ -38,6 +39,14 @@ function App() {
           element={
             <ProtectedRoute>
               <QuizList />
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="/admin/courses/:courseId/score-import"
+          element={
+            <ProtectedRoute>
+              <ScoreImport />
             </ProtectedRoute>
           }
         />

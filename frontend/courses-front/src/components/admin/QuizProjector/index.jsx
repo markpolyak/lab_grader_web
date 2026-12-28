@@ -8,7 +8,7 @@ import { QuizMarkdown } from "../../quiz-markdown";
 // отсчётом, правильный ответ и распределение, итог и запись в таблицу.
 // «Завершить» и «Отменить» доступны всё время, пока квиз идёт.
 
-const BAR_COLORS = ["#1976d2", "#9c27b0", "#ef6c00", "#00897b"];
+const BAR_COLORS = ["#1976d2", "#9c27b0", "#ef6c00", "#00897b", "#c2185b", "#5d4037", "#3949ab", "#689f38"];
 
 const styles = {
   page: { minHeight: "100vh", padding: "72px 32px 32px", boxSizing: "border-box", background: "#fff" },
@@ -119,21 +119,6 @@ export const QuizProjector = () => {
     return () => clearInterval(timer);
   }, []);
 
-  // In the room only the QR code carries a code that changes every 15 s:
-  // refresh it while joining is open.
-  const joinOpen = snap && (snap.state === "lobby" || (snap.state === "question" && snap.question === 0));
-  const rotating = !!(snap && snap.in_room && joinOpen);
-  useEffect(() => {
-    if (!rotating) return undefined;
-    const timer = setInterval(() => {
-      fetch(base, { credentials: "include" })
-        .then((response) => (response.ok ? response.json() : null))
-        .then((data) => data && setLink(data.link))
-        .catch(() => {});
-    }, 5000);
-    return () => clearInterval(timer);
-  }, [rotating, base]);
-
   const act = async (action) => {
     const response = await fetch(`${base}/${action}`, { method: "POST", credentials: "include" });
     const data = await response.json().catch(() => null);
@@ -212,6 +197,11 @@ export const QuizProjector = () => {
             <button style={styles.button("#c62828")} onClick={() => act("cancel")}>
               {t("quizAdmin.projector.cancel")}
             </button>
+          )}
+          {ended && (
+            <a style={{ ...styles.button("#1976d2"), textDecoration: "none" }} href={`${base}/results.csv`} download>
+              {t("quizAdmin.results")}
+            </a>
           )}
           {ended && (
             <button style={styles.button("#555")} onClick={() => navigate(-1)}>
@@ -298,11 +288,47 @@ export const QuizProjector = () => {
           <div style={styles.big}>
             <QuizMarkdown>{snap.text}</QuizMarkdown>
           </div>
-          {snap.in_room && snap.state === "question" && (
+          {snap.pool && snap.state === "question" && <p style={styles.muted}>{t("quizAdmin.projector.poolHint")}</p>}
+          {snap.table && snap.state === "question" && <p style={styles.muted}>{t("quizAdmin.projector.tableHint")}</p>}
+          {snap.state === "reveal" && snap.correct_texts && (
+            <div style={{ ...styles.option(true), fontSize: 28 }}>
+              <div style={{ flex: 1 }}>
+                {t("quizAdmin.projector.poolCorrect")}{" "}
+                {snap.correct_texts.map((text, k) => (
+                  <span key={k}>
+                    {k > 0 && " · "}
+                    <QuizMarkdown inline>{text}</QuizMarkdown>
+                  </span>
+                ))}
+              </div>
+              <span>{t("quizAdmin.projector.correctOf", { correct: snap.right, answered: snap.answered })}</span>
+            </div>
+          )}
+          {!snap.pool && snap.in_room && snap.state === "question" && (!snap.kind || snap.kind === "single" || snap.kind === "multiple") && (
             <p style={styles.muted}>{t("quizAdmin.projector.answersOnPhones")}</p>
           )}
+          {snap.state === "question" && snap.kind && snap.kind !== "single" && (
+            <p style={styles.muted}>{t(`quizAdmin.projector.kindHint.${snap.kind}`)}</p>
+          )}
+          {snap.state === "reveal" && (snap.kind === "number" || snap.kind === "text") && (
+            <div style={{ ...styles.option(true), fontSize: 28 }}>
+              <div style={{ flex: 1 }}>
+                {snap.table ? t("quizAdmin.projector.tableAnswers") : t("quizAdmin.projector.correctAnswer", { answer: snap.correct })}
+              </div>
+              <span>{t("quizAdmin.projector.correctOf", { correct: snap.right, answered: snap.answered })}</span>
+            </div>
+          )}
+          {snap.state === "reveal" && snap.wrong_numbers && snap.wrong_numbers.length > 0 && (
+            <p style={{ fontSize: 22 }}>
+              {t("quizAdmin.projector.wrongNumbers", {
+                list: snap.wrong_numbers.map((w) => `${w.value} (${w.count})`).join(", "),
+              })}
+            </p>
+          )}
           {(snap.options || []).map((option) => {
-            const correct = snap.state === "reveal" && option.id === snap.correct;
+            const correct =
+              snap.state === "reveal" &&
+              (Array.isArray(snap.correct) ? snap.correct.includes(option.id) : option.id === snap.correct);
             const count = snap.distribution ? snap.distribution[option.id] : null;
             return (
               <div key={option.id} style={styles.option(correct)}>

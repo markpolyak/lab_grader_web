@@ -26,7 +26,7 @@ import { nextSort, readSortCookie, sortCookie, sortQuizzes } from "./sort";
 // Квизы курса (docs/QUIZ_PLAN.md §10.2): список, загрузка банка вопросов с
 // параметрами, предпросмотр с правильными ответами, удаление, запуск.
 
-const LETTERS = "ABCD";
+const LETTERS = "ABCDEFGH";
 
 async function api(url, options) {
   const response = await fetch(url, { credentials: "include", ...options });
@@ -60,6 +60,7 @@ const EMPTY_FORM = {
   "seconds-per-question": "20",
   "reveal-seconds": "10",
   "variants-per-student": false,
+  calculator: false,
 };
 
 // The edit form from a quiz summary (GET .../quizzes).
@@ -70,6 +71,7 @@ const formOf = (quiz) => ({
   "seconds-per-question": String(quiz.seconds_per_question),
   "reveal-seconds": String(quiz.reveal_seconds),
   "variants-per-student": !!quiz.variants_per_student,
+  calculator: !!quiz.calculator,
 });
 
 export const QuizList = () => {
@@ -82,14 +84,17 @@ export const QuizList = () => {
   const [file, setFile] = useState(null);
   const [form, setForm] = useState(EMPTY_FORM);
   const [uploadErrors, setUploadErrors] = useState([]);
+  const [uploadWarnings, setUploadWarnings] = useState([]); // accepted, but worth fixing
   const [busy, setBusy] = useState(false);
   const [preview, setPreview] = useState(null);
+  const [runs, setRuns] = useState(null); // past runs of the previewed quiz
   const [toDelete, setToDelete] = useState(null);
   const [toRun, setToRun] = useState(null); // quiz summary
   const [editing, setEditing] = useState(null); // quiz summary
   const [editForm, setEditForm] = useState(EMPTY_FORM);
   const [editErrors, setEditErrors] = useState([]);
   const [inRoom, setInRoom] = useState(false);
+  const [awayClose, setAwayClose] = useState(false);
   const [leaderboard, setLeaderboard] = useState(true);
   const [snackbar, setSnackbar] = useState(null);
   // Chosen column and direction, remembered in a cookie for the next visit.
@@ -138,12 +143,14 @@ export const QuizList = () => {
       ...EMPTY_FORM,
       ...found,
       "variants-per-student": String(found["variants-per-student"] || "").toLowerCase() === "true",
+      calculator: String(found.calculator || "").toLowerCase() === "true",
     });
   };
 
   const upload = async () => {
     setBusy(true);
     setUploadErrors([]);
+    setUploadWarnings([]);
     const body = new FormData();
     body.append("file", file);
     Object.entries(form).forEach(([key, value]) => {
@@ -154,7 +161,8 @@ export const QuizList = () => {
       }
     });
     try {
-      await api(base, { method: "POST", body });
+      const saved = await api(base, { method: "POST", body });
+      setUploadWarnings((saved && saved.warnings) || []);
       setFile(null);
       setForm(EMPTY_FORM);
       setSnackbar({ severity: "success", message: t("quizAdmin.uploaded") });
@@ -166,10 +174,15 @@ export const QuizList = () => {
     }
   };
 
-  const openPreview = (quizId) =>
+  const openPreview = (quizId) => {
+    setRuns(null);
     api(`${base}/${encodeURIComponent(quizId)}`)
       .then(setPreview)
       .catch((err) => setSnackbar({ severity: "error", message: err.message }));
+    api(`${base}/${encodeURIComponent(quizId)}/runs`)
+      .then((data) => setRuns(data.runs))
+      .catch(() => setRuns([]));
+  };
 
   const remove = () =>
     api(`${base}/${encodeURIComponent(toDelete)}`, { method: "DELETE" })
@@ -185,7 +198,7 @@ export const QuizList = () => {
       const data = await api(`${base}/${encodeURIComponent(quizId)}/runs`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ in_room: inRoom, leaderboard }),
+        body: JSON.stringify({ in_room: inRoom, leaderboard, away_close: awayClose }),
       });
       navigate(`/admin/quiz-runs/${data.run_id}`);
     } catch (err) {
@@ -233,6 +246,15 @@ export const QuizList = () => {
           }
           label={t("quizAdmin.fields.variantsPerStudent")}
         />
+        <FormControlLabel
+          control={
+            <Checkbox
+              checked={!!values.calculator}
+              onChange={(e) => setValues((prev) => ({ ...prev, calculator: e.target.checked }))}
+            />
+          }
+          label={t("quizAdmin.fields.calculator")}
+        />
       </>
     );
   };
@@ -262,8 +284,8 @@ export const QuizList = () => {
   return (
     <Container>
       <Panel>
-        <BackButton onClick={() => navigate(`/admin/courses/${courseId}/labs`)}>
-          {t("quizAdmin.back")}
+        <BackButton onClick={() => navigate("/admin/courses")}>
+          {t("adminLabs.back")}
         </BackButton>
         <PageTitle>{t("quizAdmin.title")}</PageTitle>
 
@@ -278,6 +300,13 @@ export const QuizList = () => {
           {file && (
             <>
               {settingsFields(form, setForm)}
+              {uploadWarnings.length > 0 && (
+                <Alert severity="warning">
+                  {uploadWarnings.map((w) => (
+                    <div key={w}>{w}</div>
+                  ))}
+                </Alert>
+              )}
               {uploadErrors.length > 0 && (
                 <Alert severity="error">
                   {uploadErrors.map((e) => (
@@ -331,6 +360,7 @@ export const QuizList = () => {
                         <>
                           <Button size="small" variant="contained" onClick={() => {
                               setInRoom(false);
+                              setAwayClose(false);
                               setLeaderboard(true);
                               setToRun(quiz);
                             }}>
@@ -370,29 +400,94 @@ export const QuizList = () => {
       <Dialog open={!!preview} onClose={() => setPreview(null)} maxWidth="md" fullWidth>
         <DialogTitle>{preview && preview.title}</DialogTitle>
         <DialogContent dividers>
+          {preview && preview.warnings && preview.warnings.length > 0 && (
+            <Alert severity="warning" style={{ marginBottom: 16 }}>
+              {preview.warnings.map((w) => (
+                <div key={w}>{w}</div>
+              ))}
+            </Alert>
+          )}
+          {preview && runs && (
+            <div style={{ marginBottom: 24 }}>
+              <h3 style={{ margin: "0 0 4px" }}>{t("quizAdmin.runs")}</h3>
+              {runs.length === 0 && <div style={{ color: "#777" }}>{t("quizAdmin.noRuns")}</div>}
+              {runs.map((run) => (
+                <div key={run.run_id} style={{ display: "flex", gap: 12, alignItems: "center", flexWrap: "wrap" }}>
+                  <span>{new Date(run.created_at * 1000).toLocaleString()}</span>
+                  <span style={{ color: "#777" }}>
+                    {t(`quizAdmin.runState.${run.state}`)} · {t("quizAdmin.runParticipants", { count: run.participants })}
+                  </span>
+                  <a href={`/api/v1/admin/quiz-runs/${encodeURIComponent(run.run_id)}/results.csv`} download>
+                    {t("quizAdmin.results")}
+                  </a>
+                </div>
+              ))}
+            </div>
+          )}
           {preview &&
             preview.items.map((question, qi) => (
               <div key={qi} style={{ marginBottom: 24 }}>
                 <h3 style={{ margin: "0 0 4px" }}>
                   {question.label} · {t("quizAdmin.points", { points: question.points })}
+                  {question.kind && question.kind !== "single" && ` · ${t(`quizAdmin.kinds.${question.kind}`)}`}
+                  {question.seconds && ` · ${t("quizAdmin.projector.seconds", { seconds: question.seconds })}`}
+                  {question.pick > 1 &&
+                    ` · ${t("quizAdmin.pick", { pick: question.pick, pool: question.variants.length })}`}
                 </h3>
                 {question.subtitle && <div style={{ color: "#777" }}>{question.subtitle}</div>}
                 {question.variants.map((variant, vi) => (
                   <div key={vi} style={{ margin: "8px 0 8px 12px" }}>
                     {variant.label && <strong>{variant.label}</strong>}
                     <QuizMarkdown>{variant.text}</QuizMarkdown>
-                    <ol type="A" style={{ margin: 0 }}>
-                      {variant.options.map((option, oi) => (
-                        <li
-                          key={oi}
-                          style={{ fontWeight: oi === variant.correct ? 700 : 400 }}
-                          title={LETTERS[oi]}
-                        >
-                          <QuizMarkdown inline>{option}</QuizMarkdown>
-                          {oi === variant.correct && " ✓"}
-                        </li>
-                      ))}
-                    </ol>
+                    {variant.show && (
+                      <div style={{ color: "#777" }}>
+                        {t("quizAdmin.poolShow", { right: variant.show[0], wrong: variant.show[1] })}
+                      </div>
+                    )}
+                    {variant.options.length > 0 && (
+                      <ol type="A" style={{ margin: 0 }}>
+                        {variant.options.map((option, oi) => {
+                          const right = (variant.correct_options || [variant.correct]).includes(oi);
+                          return (
+                            <li key={oi} style={{ fontWeight: right ? 700 : 400 }} title={LETTERS[oi]}>
+                              <QuizMarkdown inline>{option}</QuizMarkdown>
+                              {right && " ✓"}
+                            </li>
+                          );
+                        })}
+                      </ol>
+                    )}
+                    {variant.names && variant.rows && (
+                      <table style={{ borderCollapse: "collapse", margin: "4px 0" }}>
+                        <thead>
+                          <tr>
+                            {[...variant.names, t("quizAdmin.tableAnswer")].map((name, k) => (
+                              <th key={k} style={{ border: "1px solid #ccc", padding: "2px 8px" }}>{name}</th>
+                            ))}
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {variant.rows.map((row, ri) => (
+                            <tr key={ri}>
+                              {row.values.map((value, k) => (
+                                <td key={k} style={{ border: "1px solid #ccc", padding: "2px 8px" }}>{value}</td>
+                              ))}
+                              <td style={{ border: "1px solid #ccc", padding: "2px 8px", fontWeight: 700 }}>
+                                {row.answers.join(" / ")}
+                                {row.tolerance && row.tolerance !== "0" && ` ± ${row.tolerance}`}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    )}
+                    {variant.answers && (
+                      <div>
+                        {t("quizAdmin.accepted")}: <strong>{variant.answers.join(" · ")}</strong>
+                        {variant.kind === "number" &&
+                          ` (${variant.tolerance === "0" ? t("quizAdmin.exact") : `± ${variant.tolerance}`})`}
+                      </div>
+                    )}
                   </div>
                 ))}
               </div>
@@ -434,7 +529,10 @@ export const QuizList = () => {
               <Checkbox
                 checked={inRoom}
                 disabled={!!(toRun && toRun.variants_per_student)}
-                onChange={(e) => setInRoom(e.target.checked)}
+                onChange={(e) => {
+                  setInRoom(e.target.checked);
+                  setAwayClose(e.target.checked);
+                }}
               />
             }
             label={t("quizAdmin.inRoom")}
@@ -442,6 +540,12 @@ export const QuizList = () => {
           <div style={{ color: "#666", fontSize: 14, maxWidth: 480 }}>
             {toRun && toRun.variants_per_student ? t("quizAdmin.inRoomNoVariants") : t("quizAdmin.inRoomHint")}
           </div>
+          <FormControlLabel
+            style={{ marginTop: 12 }}
+            control={<Checkbox checked={awayClose} onChange={(e) => setAwayClose(e.target.checked)} />}
+            label={t("quizAdmin.awayClose")}
+          />
+          <div style={{ color: "#666", fontSize: 14, maxWidth: 480 }}>{t("quizAdmin.awayCloseHint")}</div>
           <FormControlLabel
             style={{ marginTop: 12 }}
             control={<Checkbox checked={leaderboard} onChange={(e) => setLeaderboard(e.target.checked)} />}

@@ -494,12 +494,15 @@ export const CourseList = ({ onSelectCourse, isAdmin = false }) => {
             <ButtonGroup
               style={{ justifyContent: "center", gap: "12px", marginTop: "10px" }}
             >
-              <SelectButton
-                onClick={() => onSelectCourse(course.id)}
-                style={{ backgroundColor: colors.selected }}
-              >
-                {t("select")}
-              </SelectButton>
+              {/* В админке курс открывают кнопки ниже; «Выбрать» - только на публичной странице */}
+              {!isAdmin && (
+                <SelectButton
+                  onClick={() => onSelectCourse(course.id)}
+                  style={{ backgroundColor: colors.selected }}
+                >
+                  {t("select")}
+                </SelectButton>
+              )}
 
               <Button onClick={() => handleExpand(course.id)}>
                 {expandedCourse === course.id ? t("collapse") : t("expand")}
@@ -526,6 +529,20 @@ export const CourseList = ({ onSelectCourse, isAdmin = false }) => {
                     style={{ backgroundColor: colors.buttonBackground, color: "#fff" }}
                   >
                     {t("manageLabs")}
+                  </Button>
+
+                  <Button
+                    onClick={() => navigate(`/admin/courses/${course.id}/quizzes`)}
+                    style={{ backgroundColor: colors.buttonBackground, color: "#fff" }}
+                  >
+                    {t("quizAdmin.title")}
+                  </Button>
+
+                  <Button
+                    onClick={() => navigate(`/admin/courses/${course.id}/score-import`)}
+                    style={{ backgroundColor: colors.buttonBackground, color: "#fff" }}
+                  >
+                    {t("scoreImport.link")}
                   </Button>
 
                   <Button

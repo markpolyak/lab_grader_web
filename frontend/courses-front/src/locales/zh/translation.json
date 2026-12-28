@@ -271,6 +271,7 @@
       "not_a_teacher": "您的 GitHub 用户名未列在任何课程的教师名单中"
     },
     "checking": "正在检查访问权限...",
+    "serverUnavailable": "服务器暂时不可用（可能正在重启），正在重试…",
     "signedInAs": "当前用户：{{login}}",
     "roles": {
       "superadmin": "超级管理员",
@@ -330,13 +331,46 @@
       "SESSION_REQUIRED": "请重新使用 GitHub 登录",
       "network": "无法连接服务器",
       "unknown": "出错了",
-      "ENTRY_REQUIRED": "请扫描教室屏幕上的二维码",
-      "JOIN_CLOSED": "已停止加入：测验正在进行"
+      "JOIN_CLOSED": "已停止加入：测验正在进行",
+      "WRONG_OPTION": "答案与题目不符",
+      "BAD_NUMBER": "请输入数字：数字、小数点或逗号",
+      "TOO_LONG": "答案太长",
+      "AWAY_CLOSED": "无法作答：答题期间你离开过页面"
     },
     "questionOnScreen": "题目显示在教室屏幕上",
     "nextIn": "{{seconds}} 秒后下一题",
     "place": "你排名第 {{place}}，共 {{of}} 人",
-    "hideMe": "不在屏幕排行榜上显示我的用户名"
+    "hideMe": "不在屏幕排行榜上显示我的用户名",
+    "pickAll": "选出所有正确选项",
+    "submit": "提交",
+    "partial": "部分正确：{{percent}}%",
+    "correctAnswer": "正确答案：{{answer}}",
+    "precisionDecimals": "数字；小数位数：{{digits}}",
+    "precisionInteger": "整数",
+    "precisionTolerance": "数字；允许误差 ± {{tolerance}}",
+    "numberPlaceholder": "数字",
+    "textPlaceholder": "答案",
+    "yourValues": "你的数值：",
+    "pickedUnsent": "已选 {{count}} 项 - 请点击“提交”",
+    "submitNow": "请点击“提交”，否则答案不计分",
+    "focusRule": "答题期间请勿离开此页面：切换到其他应用或标签页后，本题将无法作答",
+    "focusRuleCalc": "数字作答题可以打开计算器，不会关闭作答",
+    "focusRuleNumber": "本题可以切换到计算器，不会关闭作答。离开页面会被记录",
+    "closedAway": "你离开过页面 - 本题已无法作答",
+    "calc": {
+      "open": "计算器",
+      "hide": "隐藏",
+      "toAnswer": "填入答案",
+      "errors": {
+        "divZero": "除数为 0",
+        "noClose": "缺少右括号",
+        "extraClose": "多余的右括号",
+        "domain": "该值不在函数定义域内",
+        "overflow": "数值过大",
+        "syntax": "表达式不完整或有误"
+      }
+    },
+    "toggleSign": "切换正负号（负号）"
   },
   "quizAdmin": {
     "title": "测验",
@@ -360,7 +394,8 @@
       "seconds": "每题秒数",
       "variantsPerStudent": "不同学生使用不同题目变体（考试）",
       "revealSeconds": "显示答案秒数",
-      "revealSecondsHint": "之后自动进入下一题；0 表示仅手动"
+      "revealSecondsHint": "之后自动进入下一题；0 表示仅手动",
+      "calculator": "数字作答题在手机上提供计算器（离开页面同样会关闭作答）"
     },
     "columns": {
       "title": "测验",
@@ -387,7 +422,7 @@
       "ownVariants": "每位学生的题目变体不同",
       "correctOf": "正确 {{correct}} / {{answered}}",
       "answersOnPhones": "选项显示在手机上",
-      "inRoomLobby": "仅限教室内：二维码每 15 秒更换，第一题结束前可加入",
+      "inRoomLobby": "仅限教室内：第一题结束前可加入",
       "endQuestion": "结束本题",
       "hold": "暂停",
       "nextIn": "{{seconds}} 秒后下一题",
@@ -397,12 +432,23 @@
       "top": "排行榜",
       "finalTop": "最终排行榜",
       "fastest": "最快答对：{{name}} - {{seconds}} 秒",
-      "seconds": "{{seconds}} 秒"
+      "seconds": "{{seconds}} 秒",
+      "kindHint": {
+        "multiple": "可能有多个正确答案",
+        "number": "答案是数字，在手机上输入",
+        "text": "答案是词语或术语，在手机上输入"
+      },
+      "correctAnswer": "正确答案：{{answer}}",
+      "wrongNumbers": "常见错误答案：{{list}}",
+      "poolHint": "答案选项在手机上，每位学生各不相同",
+      "poolCorrect": "正确答案：",
+      "tableHint": "每位学生的数值不同 - 见手机",
+      "tableAnswers": "正确答案在手机上，每人不同"
     },
     "variantsPerStudentMark": "考试：每题最多 {{count}} 个变体",
     "variantsPerStudentNoVariants": "考试，但每题只有一个变体——所有人相同",
     "inRoom": "仅限教室内",
-    "inRoomHint": "题目只显示在屏幕上，选项显示在手机上（每人顺序不同）。二维码每 15 秒更换一次，第一题结束前可加入。",
+    "inRoomHint": "题目只显示在屏幕上，选项显示在手机上（每人顺序不同）。第一题结束前可加入。",
     "inRoomNoVariants": "不适用于多变体测验：屏幕上只显示一道共同题目。",
     "open": "打开",
     "edit": "编辑",
@@ -410,6 +456,94 @@
     "editHint": "题目不变。已打开的场次继续使用旧参数。",
     "saved": "测验参数已保存",
     "leaderboardOn": "显示排行榜",
-    "leaderboardHint": "每题后显示前 5 名，结束时显示前 10 名——按得分排序，同分按答对速度。屏幕显示 GitHub 用户名，学生可隐藏。每人可在手机上看到自己的名次。"
+    "leaderboardHint": "每题后显示前 5 名，结束时显示前 10 名——按得分排序，同分按答对速度。屏幕显示 GitHub 用户名，学生可隐藏。每人可在手机上看到自己的名次。",
+    "kinds": {
+      "multiple": "多选",
+      "number": "数字",
+      "text": "文本"
+    },
+    "accepted": "答案",
+    "exact": "精确",
+    "pick": "从 {{pool}} 道题中抽取 {{pick}} 道不同的题，每题计分",
+    "results": "结果 (CSV)",
+    "runs": "运行记录",
+    "noRuns": "尚无运行记录",
+    "runState": {
+      "finished": "已结束",
+      "cancelled": "已取消",
+      "unfinished": "未结束"
+    },
+    "runParticipants": "参与者：{{count}}",
+    "poolShow": "每位学生有自己的选项组：正确 {{right}} 个，错误 {{wrong}} 个",
+    "tableAnswer": "答案",
+    "awayClose": "离开页面即关闭作答",
+    "awayCloseHint": "答题期间学生离开测验页面（其他应用或标签页）累计 3 秒及以上，本题即关闭作答。数字作答题不关闭（需要计算器），离开只记录在结果中。学生在手机上可看到此规则。"
+  },
+  "scoreImport": {
+    "title": "从文件导入分数",
+    "link": "从文件导入分数",
+    "intro": "文件或文本：第一列为姓名或 GitHub 用户名，第二列为数值（为空则记为 1），第三列（可选）为单元格批注。只写入所选列中的空单元格。",
+    "sourceFile": "文件",
+    "sourceText": "粘贴文本",
+    "chooseFile": "选择文件",
+    "fileHint": ".xlsx 或 .csv，不超过 1 MB",
+    "textHint": "Ivanov Ivan<TAB>5\nPetrov Petr<TAB>4.5",
+    "column": "表格列",
+    "columnSheets": "工作表：{{count}} / {{total}}",
+    "key": "匹配依据",
+    "keyAuto": "根据文件自动判断",
+    "keyName": "姓名",
+    "keyGithub": "GitHub 用户名",
+    "partial": "姓名部分匹配",
+    "partialHint": "按姓名开头的完整单词匹配：“Ivanov Ivan”可匹配“Ivanov Ivan Ivanovich”，“Ivan”不匹配“Ivanov”。仅在没有完全匹配时使用。",
+    "check": "检查",
+    "apply": "写入数值：{{count}}",
+    "written": "已写入数值：{{count}}",
+    "matchedByName": "按姓名匹配。",
+    "matchedByGithub": "按 GitHub 用户名匹配。",
+    "detected": "根据文件自动判断，可在上方更改。",
+    "sheetsWithoutColumn": "以下工作表没有所选列：{{sheets}}",
+    "sheetsWithoutGithub": "以下工作表没有 GitHub 列：{{sheets}}",
+    "sheetError": "工作表 {{sheet}}：写入失败（{{error}}）",
+    "status": {
+      "ok": "将写入",
+      "written": "已写入",
+      "error": "写入错误",
+      "occupied": "单元格已有内容",
+      "not_found": "表格中未找到",
+      "ambiguous": "找到多名学生",
+      "duplicate": "文件中重复",
+      "no_column": "学生所在工作表没有该列",
+      "invalid": "数值无效"
+    },
+    "notes": {
+      "current": "当前：{{value}}",
+      "sheets": "工作表：{{sheets}}",
+      "formula": "不写入公式",
+      "too_long": "文本过长",
+      "invalid": "无法读取",
+      "comment_too_long": "批注超过 2000 个字符"
+    },
+    "table": {
+      "line": "行",
+      "key": "文件内容",
+      "value": "数值",
+      "student": "表格中",
+      "cell": "单元格",
+      "note": "备注",
+      "comment": "批注"
+    },
+    "errors": {
+      "UNSUPPORTED_FILE": "仅支持 .xlsx 和 .csv 文件",
+      "FILE_TOO_LARGE": "文件超过 1 MB",
+      "TOO_MANY_ROWS": "文件超过 2000 行",
+      "EMPTY_FILE": "文件中没有包含姓名或用户名的行",
+      "COLUMN_NOT_FOUND": "所有工作表中都没有所选列",
+      "BAD_KEY": "未知的匹配方式",
+      "NO_SPREADSHEET": "课程未设置 Google 表格",
+      "SHEETS_UNAVAILABLE": "无法读取课程表格，请重试"
+    },
+    "commentError": "工作表 {{sheet}}：数值已写入，批注未添加（{{error}}）",
+    "comments": "已添加批注：{{count}}"
   }
 }

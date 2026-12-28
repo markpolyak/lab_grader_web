@@ -211,6 +211,15 @@ GITHUB_OAUTH_CALLBACK_URL = os.getenv("GITHUB_OAUTH_CALLBACK_URL")
 # Where to send the student's browser after the /join/callback finishes (the frontend's
 # /join/:courseId/:labId route, which renders the "after" state from the query params).
 FRONTEND_URL = os.getenv("FRONTEND_URL", "http://localhost:8080")
+
+
+def _cookie_secure() -> bool:
+    """
+    `Secure` on every cookie the backend sets when the site is served over
+    HTTPS (FRONTEND_URL), so the browser never sends a session over plain HTTP.
+    Local development over http://localhost keeps working without it.
+    """
+    return FRONTEND_URL.startswith("https://")
 # Public address of the service, used to build the secret /j/{token} links the
 # admin page shows. Behind a reverse proxy request.base_url can hold the
 # container's internal address, so production should set this explicitly
@@ -488,7 +497,7 @@ def _set_admin_session_cookie(response: Response, identity: AdminIdentity) -> No
         httponly=True,
         max_age=ADMIN_SESSION_MAX_AGE,
         path="/",
-        secure=False,
+        secure=_cookie_secure(),
     )
 
 
@@ -1736,7 +1745,7 @@ def _set_join_session_cookie(response: Response, username: str, course_id: str, 
         # "/", не "/join": за обратным прокси браузер обращается к API по
         # /api/v1/join/..., и cookie с path=/join к этим запросам не прикладывается.
         path="/",
-        secure=False,
+        secure=_cookie_secure(),
     )
 
 
@@ -2979,6 +2988,7 @@ from grading.quiz import (  # noqa: E402
     parse_quiz,
     quiz_id_from_filename,
 )
+from grading.quiz_results import find_run_log, list_runs, load_run, results_csv  # noqa: E402
 from grading.quiz_runs import (  # noqa: E402
     QuizRunError,
     QuizRunManager,
@@ -2991,7 +3001,9 @@ STUDENT_SESSION_MAX_AGE = int(os.getenv("STUDENT_SESSION_MAX_AGE", str(180 * 24 
 QUIZ_CODE_RE = re.compile(r"^[a-z0-9]{6}$")
 QUIZ_ID_RE = re.compile(r"^[a-z0-9-]{1,64}$")
 QUIZ_NOT_FOUND_DETAIL = "Квиз не найден или уже завершён"
-SSE_PING_SECONDS = 15.0
+# Keep-alive to each viewer after this long without an event; phones reconnect
+# after SSE_SILENCE_MS (frontend) without one
+SSE_PING_SECONDS = 5.0
 
 
 def _quiz_path(course_id: str, quiz_id: str) -> str:
@@ -3007,10 +3019,10 @@ def _read_quiz_roster(course_info: dict, short_name: str):
     )
 
 
-def _write_quiz_scores(course_info: dict, short_name: str, scores: dict):
-    """Blocking: write scores into the group sheets (runs in a thread)."""
+def _write_quiz_scores(course_info: dict, short_name: str, scores: dict, comments: dict | None = None):
+    """Blocking: write scores (and teacher-only cell comments) into the group sheets (runs in a thread)."""
     spreadsheet = sheets_client().open_by_key(course_info.get("google", {}).get("spreadsheet"))
-    return write_scores(spreadsheet, short_name, scores, get_decimal_separator(spreadsheet))
+    return write_scores(spreadsheet, short_name, scores, get_decimal_separator(spreadsheet), comments)
 
 
 QUIZ_RUNS = QuizRunManager(roster_reader=_read_quiz_roster, score_writer=_write_quiz_scores, log_dir=LOG_DIR)
@@ -3115,7 +3127,7 @@ def _student_oauth_callback(request: Request, code: str | None, error: str | Non
         samesite="lax",
         max_age=STUDENT_SESSION_MAX_AGE,
         path="/",
-        secure=False,
+        secure=_cookie_secure(),
     )
     return response
 
@@ -3127,7 +3139,8 @@ def _sse_response(run, make) -> StreamingResponse:
     async def stream():
         async for snapshot in QUIZ_RUNS.snapshots(run, make, ping_seconds=SSE_PING_SECONDS):
             if snapshot is None:
-                yield ": ping\n\n"
+                # A named event, not a comment: the page sees it and knows the stream is alive
+                yield "event: ping\ndata: {}\n\n"
             else:
                 yield f"id: {snapshot['version']}\ndata: {json.dumps(snapshot, ensure_ascii=False)}\n\n"
 
@@ -3162,8 +3175,11 @@ def _quiz_summary(quiz_id: str, quiz, version: str | None = None) -> dict:
         "max_points": format_points(s.max_points),
         "seconds_per_question": s.seconds_per_question,
         "variants_per_student": s.variants_per_student,
+        "calculator": s.calculator,
         # The most variants any question has - per-student variants need > 1
         "max_variants": max((len(q.variants) for q in quiz.questions), default=0),
+        # Not blocking the upload (§9.4 of docs/QUIZ_QUESTION_TYPES_PLAN.md)
+        "warnings": list(quiz.warnings),
     }
 
 
@@ -3197,6 +3213,7 @@ async def admin_upload_quiz(
     seconds_per_question: str = Form("", alias="seconds-per-question"),
     reveal_seconds: str = Form("", alias="reveal-seconds"),
     variants_per_student: str = Form("", alias="variants-per-student"),
+    calculator: str = Form(""),
     admin: AdminIdentity = Depends(require_course_access),
 ):
     """Parse and check the bank (§3.1), write it with the parameters in its front matter."""
@@ -3212,6 +3229,7 @@ async def admin_upload_quiz(
                 "seconds-per-question": seconds_per_question,
                 "reveal-seconds": reveal_seconds,
                 "variants-per-student": variants_per_student,
+                "calculator": calculator,
             }.items() if str(value).strip()
         }
         quiz = parse_quiz(text, overrides)
@@ -3245,7 +3263,11 @@ async def admin_get_quiz(
     points = quiz.question_points()
     return {
         **_quiz_summary(quiz_id, quiz),
-        "items": [{**q.to_dict(), "points": format_points(p)} for q, p in zip(quiz.questions, points)],
+        # A pool `×K` is shown once
+        "items": [
+            {**q.to_dict(), "points": format_points(p)}
+            for q, p in zip(quiz.questions, points) if q.slot == 0
+        ],
     }
 
 
@@ -3259,6 +3281,7 @@ class QuizSettingsUpdate(BaseModel):
     seconds_per_question: int | str = Field(alias="seconds-per-question")
     reveal_seconds: int | str = Field(10, alias="reveal-seconds")
     variants_per_student: bool = Field(False, alias="variants-per-student")
+    calculator: bool = False
     # Version of the file the form was filled from - a concurrent change is a 409
     version: str
 
@@ -3307,19 +3330,19 @@ async def admin_delete_quiz(
 
 
 class OpenRunRequest(BaseModel):
-    # "In the room only": question on the projector only, a changing QR code,
-    # joining until the first question ends.
+    # "In the room only": question on the projector only, joining until the
+    # first question ends.
     in_room: bool = False
     # Leaderboard after each question and at the end, places on the phones
     leaderboard: bool = True
+    # Close a question's answer once the student has been away from the page
+    # for AWAY_CLOSE_SECONDS in total during it
+    away_close: bool = False
 
 
 def _run_link(request: Request, run) -> str:
-    """The QR link; in the room only it carries the current, short-lived entry token."""
-    link = f"{_public_base_url(request)}/q/{run.code}"
-    if run.in_room and run.join_open():
-        link += f"?t={run.current_entry_token(QUIZ_RUNS.clock())}"
-    return link
+    """The link in the QR code on the projector."""
+    return f"{_public_base_url(request)}/q/{run.code}"
 
 
 @app.post("/admin/courses/{course_id}/quizzes/{quiz_id}/runs", status_code=201)
@@ -3342,6 +3365,7 @@ async def admin_open_quiz_run(
         run = await QUIZ_RUNS.open(
             course_id, course_info, quiz_id, quiz,
             in_room=bool(body and body.in_room), leaderboard=body.leaderboard if body else True,
+            away_close=bool(body and body.away_close),
         )
     except QuizRunError as e:
         return _quiz_error(e)
@@ -3349,7 +3373,7 @@ async def admin_open_quiz_run(
         logger.exception(f"Quiz run for {course_id}/{quiz_id}: reading the roster failed")
         raise HTTPException(status_code=502, detail="Не удалось прочитать состав курса из Google-таблицы")
     logger.info(f"Quiz run {run.run_id} ({course_id}/{quiz_id}) opened by '{admin.login}', code {run.code}")
-    return {**run.summary(), "in_room": run.in_room, "link": _run_link(request, run)}
+    return {**run.summary(), "in_room": run.in_room, "away_close": run.away_close, "link": _run_link(request, run)}
 
 
 def _require_run(run_id: str, admin: AdminIdentity):
@@ -3366,6 +3390,42 @@ async def admin_quiz_run(request: Request, run_id: str, admin: AdminIdentity = D
     run = await asyncio.to_thread(_require_run, run_id, admin)
     await QUIZ_RUNS.reveal_if_due(run)
     return {**run.projector_snapshot(QUIZ_RUNS.clock()), "link": _run_link(request, run)}
+
+
+@app.get("/admin/courses/{course_id}/quizzes/{quiz_id}/runs")
+@limiter.limit("60/minute")
+async def admin_quiz_runs(
+    request: Request, course_id: str, quiz_id: str, admin: AdminIdentity = Depends(require_course_access)
+):
+    """Past runs of the quiz, from their logs - for downloading the results."""
+    return {"runs": await asyncio.to_thread(list_runs, QUIZ_RUNS.log_dir, course_id, quiz_id)}
+
+
+def _run_for_results(run_id: str, admin: AdminIdentity):
+    """The run in memory or, for a past one, rebuilt from its log; another course's - 404."""
+    run = QUIZ_RUNS.get(run_id)
+    if run is None:
+        found = find_run_log(QUIZ_RUNS.log_dir, run_id)
+        if found is not None and can_access_course(admin, found[0]):
+            run = load_run(found[1])
+    if run is None or not can_access_course(admin, run.course_id):
+        raise HTTPException(status_code=404, detail="Запуск квиза не найден")
+    return run
+
+
+@app.get("/admin/quiz-runs/{run_id}/results.csv")
+@limiter.limit("30/minute")
+async def admin_quiz_run_results(request: Request, run_id: str, admin: AdminIdentity = Depends(require_admin)):
+    """Teacher-only results: points, answer times, leaving the page (never on the projector)."""
+    run = await asyncio.to_thread(_run_for_results, run_id, admin)
+    async with QUIZ_RUNS.lock:
+        text = results_csv(run)
+    stamp = datetime.fromtimestamp(run.created_at).strftime("%Y-%m-%d_%H-%M")
+    filename = f"{run.quiz_id or 'quiz'}_{stamp}.csv"
+    return Response(
+        content=text.encode("utf-8"), media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(filename)}"},
+    )
 
 
 @app.get("/admin/quiz-runs/{run_id}/events")
@@ -3438,51 +3498,19 @@ def _student_run(code: str):
     return run
 
 
-QUIZ_PASS_COOKIE = "quiz_pass"
-QUIZ_PASS_MAX_AGE = 600
-
-
-def _has_quiz_pass(request: Request, run_id: str) -> bool:
-    """
-    The student opened the QR code currently on the projector. The pass outlives
-    the 15-30 s token, so the GitHub sign-in round trip does not lose it.
-    """
-    cookie = request.cookies.get(QUIZ_PASS_COOKIE)
-    if not cookie:
-        return False
-    try:
-        return signer.unsign(cookie, max_age=QUIZ_PASS_MAX_AGE).decode("ascii") == run_id
-    except (BadSignature, UnicodeDecodeError):
-        return False
-
-
 @app.get("/quiz/{code}")
 @limiter.limit("1000/minute")
-async def quiz_info(request: Request, code: str, t: str = ""):
+async def quiz_info(request: Request, code: str):
     run = _student_run(code)
     await QUIZ_RUNS.reveal_if_due(run)
     login = student_login(request)
     now = QUIZ_RUNS.clock()
-    granted = run.in_room and run.check_entry_token(t, now)
-    entry_ok = not run.in_room or granted or _has_quiz_pass(request, run.run_id)
-    response = JSONResponse({
+    return {
         **run.student_snapshot(login, now),
         "logged_in": login is not None,
         "login": login,
-        "entry_ok": entry_ok,
         "join_open": run.join_open(),
-    })
-    if granted:
-        response.set_cookie(
-            key=QUIZ_PASS_COOKIE,
-            value=signer.sign(run.run_id.encode("ascii")).decode("ascii"),
-            httponly=True,
-            samesite="lax",
-            max_age=QUIZ_PASS_MAX_AGE,
-            path="/",
-            secure=False,
-        )
-    return response
+    }
 
 
 class QuizJoinRequest(BaseModel):
@@ -3499,7 +3527,7 @@ async def quiz_join(request: Request, code: str, body: QuizJoinRequest | None = 
         raise HTTPException(status_code=401, detail="SESSION_REQUIRED")
     try:
         participant = await QUIZ_RUNS.join(
-            run, login, entry_ok=_has_quiz_pass(request, run.run_id), hidden=bool(body and body.hidden)
+            run, login, hidden=bool(body and body.hidden)
         )
     except QuizRunError as e:
         return _quiz_error(e)
@@ -3528,9 +3556,31 @@ async def quiz_visibility(request: Request, code: str, body: QuizJoinRequest):
     return {"hidden": body.hidden}
 
 
+class QuizFocus(BaseModel):
+    away: bool
+
+
+@app.post("/quiz/{code}/focus")
+@limiter.limit("120/minute", key_func=student_rate_key)
+async def quiz_focus(request: Request, code: str, body: QuizFocus):
+    """The quiz page went to the background or came back (teacher-only results)."""
+    run = _student_run(code)
+    login = student_login(request)
+    if login is None:
+        raise HTTPException(status_code=401, detail="SESSION_REQUIRED")
+    try:
+        await QUIZ_RUNS.focus(run, login, body.away)
+    except QuizRunError as e:
+        return _quiz_error(e)
+    return {"ok": True}
+
+
 class QuizAnswer(BaseModel):
+    """One of `option` (single choice), `options` (multiple choice), `value` (number, text)."""
     question: int
-    option: int
+    option: int | None = None
+    options: list[int] | None = Field(default=None, max_length=8)
+    value: str | None = Field(default=None, max_length=200)
 
 
 @app.post("/quiz/{code}/answer")
@@ -3541,7 +3591,170 @@ async def quiz_answer(request: Request, code: str, body: QuizAnswer):
     if login is None:
         raise HTTPException(status_code=401, detail="SESSION_REQUIRED")
     try:
-        await QUIZ_RUNS.answer(run, login, body.question, body.option)
+        await QUIZ_RUNS.answer(run, login, body.question, body.option, options=body.options, value=body.value)
     except QuizRunError as e:
         return _quiz_error(e)
     return {"accepted": True}
+
+
+# ---------------------------------------------------------------------------
+# Scores from a file (docs/SCORE_IMPORT_PLAN.md)
+# ---------------------------------------------------------------------------
+
+from grading.score_import import (  # noqa: E402
+    KEYS as SCORE_IMPORT_KEYS,
+    MAX_FILE_BYTES as MAX_SCORE_IMPORT_BYTES,
+    ScoreImportError,
+    append_journal,
+    detect_key,
+    list_columns,
+    parse_text,
+    parse_upload,
+    plan_import,
+    read_sheets,
+    rows_from_pairs,
+    write_plan,
+)
+
+SCORE_IMPORT_ERROR_STATUS = {"SHEETS_UNAVAILABLE": 503, "NO_SPREADSHEET": 400}
+
+
+def _open_score_import_spreadsheet(course_info: dict):
+    """Blocking; tests replace it with a fake spreadsheet."""
+    spreadsheet_id = course_info.get("google", {}).get("spreadsheet")
+    if not spreadsheet_id:
+        raise ScoreImportError("NO_SPREADSHEET", "У курса не задана Google-таблица")
+    return sheets_client().open_by_key(spreadsheet_id)
+
+
+def _score_import_sheets(course_info: dict):
+    """Blocking: the spreadsheet, its group sheets and its decimal separator."""
+    try:
+        spreadsheet = _open_score_import_spreadsheet(course_info)
+        sheets = read_sheets(spreadsheet, course_info.get("google", {}).get("info-sheet"))
+        separator = get_decimal_separator(spreadsheet)
+    except ScoreImportError:
+        raise
+    except Exception as e:
+        logger.exception("Score import: the spreadsheet is unavailable")
+        raise ScoreImportError("SHEETS_UNAVAILABLE", "Не удалось прочитать Google-таблицу курса") from e
+    return sheets, separator
+
+
+def _score_import_error(e: ScoreImportError):
+    raise HTTPException(status_code=SCORE_IMPORT_ERROR_STATUS.get(e.code, 400), detail=e.code)
+
+
+def _score_import_name_column(course_info: dict) -> int:
+    return int(course_info.get("google", {}).get("student-name-column", 1))
+
+
+def _flag(value) -> bool:
+    return str(value).strip().lower() in ("1", "true", "yes", "on")
+
+
+@app.get("/admin/courses/{course_id}/sheet-columns")
+@limiter.limit("30/minute")
+async def admin_sheet_columns(request: Request, course_id: str, admin: AdminIdentity = Depends(require_course_access)):
+    """Headers a score can be written under (§5 of the plan)."""
+    course_info = get_course_by_id(course_id)
+    try:
+        sheets, _ = await asyncio.to_thread(_score_import_sheets, course_info)
+    except ScoreImportError as e:
+        _score_import_error(e)
+    return {"columns": list_columns(sheets), "sheets": len(sheets)}
+
+
+@app.post("/admin/courses/{course_id}/score-import/preview")
+@limiter.limit("30/minute")
+async def admin_score_import_preview(
+    request: Request,
+    course_id: str,
+    file: UploadFile | None = File(None),
+    text: str = Form(""),
+    column: str = Form(""),
+    key: str = Form(""),
+    partial: str = Form(""),
+    admin: AdminIdentity = Depends(require_course_access),
+):
+    """Parse the file, match every row, write nothing."""
+    course_info = get_course_by_id(course_id)
+    try:
+        if file is not None and file.filename:
+            data = await file.read(MAX_SCORE_IMPORT_BYTES + 1)
+            rows = parse_upload(file.filename, data)
+        else:
+            rows = parse_text(text)
+        if key and key not in SCORE_IMPORT_KEYS:
+            raise ScoreImportError("BAD_KEY", "Неизвестный ключ сопоставления")
+        detected = detect_key(rows)
+        key = key or detected
+        sheets, separator = await asyncio.to_thread(_score_import_sheets, course_info)
+        plan = plan_import(rows, sheets, _score_import_name_column(course_info), column.strip(), key,
+                           _flag(partial), separator)
+    except ScoreImportError as e:
+        _score_import_error(e)
+    return {
+        "rows": [{"line": r["line"], "key": r["key"], "value": r["value"], "comment": r["comment"]} for r in rows],
+        "key": key,
+        "detected_key": detected,
+        **plan,
+    }
+
+
+class ScoreImportRow(BaseModel):
+    line: int
+    key: str
+    value: str
+    comment: str | None = None
+
+
+class ScoreImportApply(BaseModel):
+    rows: list[ScoreImportRow]
+    column: str
+    key: str
+    partial: bool = False
+    file_name: str = ""
+
+
+def _apply_score_import(course_info: dict, rows: list[dict], body: ScoreImportApply):
+    """Blocking: re-read, re-match, write the rows that are `ok` now."""
+    sheets, separator = _score_import_sheets(course_info)
+    plan = plan_import(rows, sheets, _score_import_name_column(course_info), body.column.strip(), body.key,
+                       body.partial, separator)
+    plan["sheets"] = write_plan(plan, sheets, rows)
+    return plan
+
+
+@app.post("/admin/courses/{course_id}/score-import/apply")
+@limiter.limit("10/minute")
+async def admin_score_import_apply(
+    request: Request, course_id: str, body: ScoreImportApply, admin: AdminIdentity = Depends(require_course_access)
+):
+    """Write; the request's rows are checked again like a file (§8)."""
+    course_info = get_course_by_id(course_id)
+    try:
+        rows = rows_from_pairs((r.line, r.key, r.value, r.comment) for r in body.rows)
+        plan = await asyncio.to_thread(_apply_score_import, course_info, rows, body)
+    except ScoreImportError as e:
+        _score_import_error(e)
+    written = [
+        {"sheet": r["sheet"], "cell": r["cell"], "name": r.get("name", ""), "login": r.get("login", ""),
+         "value": r["display"], **({"comment": r["comment"]} if r.get("comment") else {})}
+        for r in plan["results"] if r["status"] == "ok"
+    ]
+    append_journal(LOG_DIR, course_id, {
+        "time": datetime.now().isoformat(timespec="seconds"),
+        "admin": admin.login,
+        "column": body.column,
+        "file": body.file_name,
+        "key": body.key,
+        "partial": body.partial,
+        "summary": plan["summary"],
+        "written": written,
+    })
+    logger.info(
+        f"Score import: course='{course_id}', column='{body.column}', admin='{admin.login}', "
+        f"written={len(written)}, summary={plan['summary']}"
+    )
+    return plan

@@ -446,6 +446,31 @@ def cell_from_grid(values: list[list[str]], row: int, col: int) -> str:
     return row_values[col - 1] or ""
 
 
+MAX_COMMENT_LENGTH = 2000
+
+
+def insert_comments(spreadsheet, sheet_id: int, cells: list[tuple[int, int, str]]) -> None:
+    """
+    Comment threads (Sheets API `insertComment`, not notes: editors see them,
+    viewers do not) on cells of one sheet, in one `batch_update`.
+
+    Args:
+        cells: (1-based row, 1-based column, text); text is cut to 2000 characters
+    """
+    if not cells:
+        return
+    response = spreadsheet.batch_update({"requests": [
+        {"insertComment": {
+            "content": text[:MAX_COMMENT_LENGTH],
+            "coordinate": {"sheetId": sheet_id, "rowIndex": row - 1, "columnIndex": col - 1},
+        }}
+        for row, col, text in cells
+    ]})
+    state = (response or {}).get("commentUpdateState")
+    if state not in (None, "ALL_SAVED", "NO_UPDATES_REQUESTED"):
+        raise RuntimeError(f"commentUpdateState={state}")
+
+
 def column_values_from_grid(
     values: list[list[str]],
     col: int,

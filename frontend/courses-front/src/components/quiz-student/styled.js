@@ -9,6 +9,10 @@ export const Page = styled.div`
   padding: 16px;
   box-sizing: border-box;
   background: #f5f5f7;
+  /* The question and the options cannot be selected or copied */
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
 `;
 
 export const Card = styled.div`
@@ -104,6 +108,44 @@ export const AnswerButton = styled.button`
     `}
 `;
 
+export const AnswerInput = styled.input`
+  user-select: text;
+  -webkit-user-select: text;
+  min-height: 56px;
+  width: 100%;
+  box-sizing: border-box;
+  padding: 12px;
+  border-radius: 10px;
+  border: 2px solid #ccc;
+  background: #fff;
+  font-size: 20px;
+  color: #222;
+
+  &:focus {
+    outline: none;
+    border-color: #1976d2;
+  }
+
+  &:disabled {
+    color: #222;
+    -webkit-text-fill-color: #222;
+    opacity: 1;
+  }
+
+  ${(p) =>
+    p.$correct &&
+    css`
+      border-color: #2e7d32;
+      background: #e3f6e5;
+    `}
+  ${(p) =>
+    p.$wrong &&
+    css`
+      border-color: ${colors.error};
+      background: #fdeaea;
+    `}
+`;
+
 export const PrimaryButton = styled.button`
   display: block;
   text-align: center;
@@ -111,10 +153,16 @@ export const PrimaryButton = styled.button`
   padding: 14px;
   border-radius: 10px;
   border: none;
-  background: #24292f;
+  /* $attention: something is picked or typed but not sent yet */
+  background: ${(p) => (p.$attention ? "#1f6feb" : "#24292f")};
   color: #fff;
   font-size: 17px;
   cursor: pointer;
+
+  &:disabled {
+    opacity: 0.5;
+    cursor: default;
+  }
 `;
 
 export const OfflineBadge = styled.div`
@@ -126,4 +174,84 @@ export const OfflineBadge = styled.div`
   background: ${colors.error};
   padding: 2px 8px;
   border-radius: 10px;
+`;
+
+// Calculator (§10.2 of the question types plan)
+export const CalcPanel = styled.div`
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border: 1px solid #ddd;
+  border-radius: 10px;
+  background: #fafafa;
+`;
+
+export const CalcDisplay = styled.div`
+  font-size: 18px;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  padding: 6px 8px;
+  background: #fff;
+  border-radius: 6px;
+  border: 1px solid #e0e0e0;
+  overflow-wrap: anywhere;
+  min-height: 2.6em;
+`;
+
+export const CalcGrid = styled.div`
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 6px;
+`;
+
+export const CalcKey = styled.button`
+  min-height: 44px;
+  border-radius: 8px;
+  border: 1px solid #ccc;
+  background: ${(p) => (p.$accent ? "#1976d2" : p.$muted ? "#eceff1" : "#fff")};
+  color: ${(p) => (p.$accent ? "#fff" : "#222")};
+  font-size: 18px;
+  cursor: pointer;
+  touch-action: manipulation;
+  padding: 0 4px;
+
+  &:disabled {
+    opacity: 0.5;
+    cursor: default;
+  }
+`;
+
+export const CalcToggle = styled.button`
+  min-height: 40px;
+  border-radius: 8px;
+  border: 1px dashed #999;
+  background: #fff;
+  color: #333;
+  font-size: 15px;
+  cursor: pointer;
+  touch-action: manipulation;
+
+  &:disabled {
+    opacity: 0.5;
+    cursor: default;
+  }
+`;
+
+// "±" by the number field: the iPhone number keypad has no minus
+export const SignButton = styled.button`
+  flex: 0 0 56px;
+  min-height: 56px;
+  border-radius: 10px;
+  border: 2px solid #ccc;
+  background: #f5f5f7;
+  color: #222;
+  font-size: 24px;
+  cursor: pointer;
+  touch-action: manipulation;
+
+  &:disabled {
+    opacity: 0.5;
+    cursor: default;
+  }
 `;

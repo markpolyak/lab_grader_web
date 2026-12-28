@@ -27,7 +27,27 @@ const asNumber = (value) => {
   return Number.isFinite(n) ? n : null;
 };
 
+// "18.11" or "18.11.2026" - the date of the lecture, as the sheet's column is
+// usually named. Without this "02.12" is the number 2.12 and comes first.
+const DATE_RE = /^(\d{1,2})\.(\d{1,2})(?:\.(\d{2}|\d{4}))?$/;
+
+const asDate = (value) => {
+  const match = typeof value === "string" ? DATE_RE.exec(value.trim()) : null;
+  if (!match) return null;
+  const [day, month] = [Number(match[1]), Number(match[2])];
+  if (day < 1 || day > 31 || month < 1 || month > 12) return null;
+  const year = match[3] === undefined ? null : Number(match[3].length === 2 ? `20${match[3]}` : match[3]);
+  return { year, monthDay: month * 100 + day };
+};
+
 function compareValues(a, b) {
+  const da = asDate(a);
+  const db = asDate(b);
+  if (da && db) {
+    // A year counts only when both have one.
+    if (da.year !== null && db.year !== null && da.year !== db.year) return da.year - db.year;
+    return da.monthDay - db.monthDay;
+  }
   const na = asNumber(a);
   const nb = asNumber(b);
   if (na !== null && nb !== null) return na - nb;

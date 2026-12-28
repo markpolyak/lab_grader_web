@@ -20,7 +20,9 @@ a restart loses the report but not the work: grades are flushed to the sheet
 in batches as the run proceeds.
 """
 import logging
+import re
 import threading
+import unicodedata
 import uuid
 from collections import OrderedDict
 from dataclasses import dataclass, field
@@ -443,6 +445,17 @@ def extract_full_name(file_content: str | None) -> str | None:
     return None
 
 
+_INVISIBLE_RE = re.compile("[\u00ad\u200b\u200c\u200d\u2060\ufeff]")
+_CYRILLIC_RE = re.compile("[\u0400-\u04ff]")
+# Latin letters that look like Cyrillic ones (after casefold), replaced only in
+# a word that has Cyrillic letters: "Фëдор" typed with a Latin "ë" is "Федор",
+# while a name written in Latin stays as it is.
+_LATIN_LOOKALIKES = str.maketrans({
+    "a": "а", "b": "в", "c": "с", "e": "е", "ë": "е", "h": "н", "k": "к", "m": "м",
+    "o": "о", "p": "р", "t": "т", "x": "х", "y": "у",
+})
+
+
 def normalize_full_name(name: str | None) -> str:
     """
     Normalize a full name for comparison.
@@ -462,12 +475,21 @@ def normalize_full_name(name: str | None) -> str:
         'иванов иван иванович'
         >>> normalize_full_name("Алёшин Алексей") == normalize_full_name("Алешин Алексей")
         True
+        >>> normalize_full_name("Зайков Фëдор") == normalize_full_name("Зайков Фёдор")  # Latin ë
+        True
+        >>> normalize_full_name("Smith John")
+        'smith john'
     """
     if not name:
         return ""
 
-    collapsed = " ".join(name.replace(" ", " ").split())
-    return collapsed.casefold().replace("ё", "е")
+    # NFC: "е" + combining diaeresis is "ё"; invisible characters are dropped
+    text = _INVISIBLE_RE.sub("", unicodedata.normalize("NFC", name))
+    words = text.casefold().split()  # str.split() also splits on non-breaking spaces
+    return " ".join(
+        word.translate(_LATIN_LOOKALIKES) if _CYRILLIC_RE.search(word) else word
+        for word in words
+    ).replace("ё", "е")
 
 
 class NameMatchError(Exception):

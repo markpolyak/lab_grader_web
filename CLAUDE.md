@@ -193,8 +193,8 @@ Live multiple-choice quiz at the end of a lecture, scores written to the course 
 
 - **Files**: `quizzes/{course_id}/{quiz_id}.md` in the `CourseStore` - a `course-maker`
   `quiz_questions.md` bank with the parameters in a front matter. Parsing and scoring:
-  `grading/quiz.py` (structural parsing, fenced code is never structure; exactly 4 options and
-  one `✓` per variant; every error listed at once).
+  `grading/quiz.py` (structural parsing, fenced code is never structure; 2-8 options per
+  choice variant; every error listed at once).
 - **Runs**: `grading/quiz_runs.py:QuizRunManager` (`main.QUIZ_RUNS`) - in memory, single backend
   process, mutated only on the event loop under one `asyncio.Lock`. The server owns time
   (deadline + 1 s grace); the correct answer is not in any snapshot before `reveal`. Option order
@@ -209,10 +209,32 @@ Live multiple-choice quiz at the end of a lecture, scores written to the course 
   Rate limits for join/answer are keyed by that login (`student_rate_key`) - a lecture hall is one NAT.
 - **In the room only** (`in_room`, chosen per run at opening; incompatible with
   `variants-per-student`): the student snapshot has no question text (options still shuffled per
-  student), the projector shows options only at reveal; joining needs a `quiz_pass` cookie, issued
-  by `GET /quiz/{code}?t=` for the entry token currently in the QR (HMAC of a per-run secret and a
-  15 s slot, current or previous slot accepted), and closes after question 1. Already joined
-  students are never re-checked.
+  student), the projector shows options only at reveal; joining closes after question 1 (the QR
+  link is the plain `/q/{code}`). Already joined students reconnect at any time.
+- **Close the answer on leaving the page** (`away_close`, per run at opening, logged in `open`):
+  `QuizRun.answer_closed` - the student's away time during the question (`Participant.away_seconds`,
+  closed absences) reached `AWAY_CLOSE_SECONDS` (3, a sum: short trips add up); `answer` closes an
+  open absence first, then refuses with `AWAY_CLOSED`. Derived from the `away` events, nothing new
+  to replay. The phone gets `focus_rule` and `closed` (field names avoid "away"). Number questions
+  are exempt (`QuizRun.away_closes(i)`: a calculation needs the phone's calculator) - leaving is
+  only recorded; `number_open` in the snapshot tells the lobby the quiz has such questions. A quiz
+  with `calculator: true` shows an on-page calculator under number questions
+  (`quiz-student/calc.js`, recursive descent, no `eval`) and the rule covers them again.
+- **Question kinds** (`docs/QUIZ_QUESTION_TYPES_PLAN.md`): single/multiple choice, number, text -
+  decided by the answer list, not by words (`grading/quiz.py:_build_variant`); all variants of a
+  question share a kind. `check_answer` validates the request field for the kind, `Variant.credit`
+  gives the share (partial for multiple choice) kept in `Participant.credit`; `Participant.correct`
+  is the fully correct ones. `, 60 с` in a heading sets that question's time - use
+  `QuizRun.seconds_for(i)`, never `settings.seconds_per_question`, for deadlines. Typed text never
+  goes to the projector. `, ×K` makes a pool: the parser expands it into K questions
+  (`Question.pick/slot/group`), each student gets K different variants
+  (`QuizRun.variant_index`), a shared run K different ones (`choose_variants`).
+  An answer pool (`**Правильные:**`/`**Неправильные:**` lists, `Variant.show`): each student sees
+  their own set (`Variant.pick_shown`, seeded per run/login/question, via `QuizRun.option_order`);
+  `check_answer(shown=...)` rejects ids outside it. A table of values (`**Значения:**` + a markdown
+  table, `Variant.names/rows`, each row a number/text `Variant` with the values substituted):
+  `QuizRun.student_variant` gives the k-th student to join (`Participant.order`) row `k mod n` of
+  the rows shuffled per run; answers are checked against that row. Non-blocking problems go to `Quiz.warnings`.
 - **Pacing**: `reveal-seconds` (default 10, 0 = manual) - after reveal an `advance_task` moves to
   the next question / finish at `next_at` (`next_in_ms` in snapshots); `end_question` reveals
   early, `hold` cancels the auto-advance. Both timers are cancelled on any state change and re-armed
@@ -226,9 +248,19 @@ Live multiple-choice quiz at the end of a lecture, scores written to the course 
   `open` event carries the quiz text, code and drawn variants); `QuizRunManager.recover` replays
   the logs of the last 24 h at startup (FastAPI lifespan): unfinished runs continue, a finished
   but unwritten run is written. A new state change must be logged with enough data to replay it.
+  Refused answers are logged too (`accepted: false`, `reason` = the error code, `current`
+  question) for disputes and regrading; replay skips them.
+- **Results** (teacher-only, never in a snapshot): `grading/quiz_results.py` - `results_csv`,
+  `list_runs`; a past run is rebuilt from its log by `quiz_runs.replay_events` (shared with
+  recovery). `GET /admin/quiz-runs/{id}/results.csv`, `GET .../quizzes/{q}/runs`.
+  `write_scores(comments=...)` adds a Sheets comment thread (`insertComment`, not a note) to a
+  written score cell; a failed comment never fails the score (`comment_error` in the report).
+  Check access with `scripts/sheets-comment-probe.py`.
 - **SSE** sends full snapshots with a version; unchanged snapshots for a viewer are skipped; a
-  stream ends when the run has ended (projector: after the write report). Load test:
-  `scripts/quiz-load-test.py`.
+  stream ends when the run has ended (projector: after the write report). A named `ping` event
+  goes to each viewer after `SSE_PING_SECONDS` (5) without an event - counted from the last thing
+  sent, not the last change; the phone reconnects after `SSE_SILENCE_MS` (12 s) of silence and
+  reports its return (`focus`, away=false) on load. Load test: `scripts/quiz-load-test.py`.
 - Admin routes use `require_course_access`; a run of another course answers 404 like an unknown one.
 
 ## Team (group) Lab Assignments
@@ -308,6 +340,24 @@ Grades a whole group for one lab in a single run, started from the admin lab lis
   graded. Name matching is exact after normalization - no fuzzy matching, by design.
 - Reads the worksheet once via `get_all_values()` and writes grades in batches of 10: the per-cell
   helpers spend ~6 Sheets requests per student, over the 60 reads/minute quota for a group of 30.
+
+## Scores From a File (admin)
+
+Writes externally obtained results (a Moodle test, attendance) into the course spreadsheet - see
+`docs/SCORE_IMPORT_PLAN.md`; the teacher-facing description is in `docs/PROJECT_DESCRIPTION.md`.
+
+- Logic in `grading/score_import.py` (parse xlsx/csv/pasted text, match, plan, write, journal);
+  endpoints `GET /admin/courses/{id}/sheet-columns`, `POST .../score-import/preview` and `.../apply`
+  in `main.py` (`require_course_access`). Tests replace `main._open_score_import_spreadsheet`.
+- **Stateless and re-checked**: `apply` receives the parsed rows back from the frontend, validates
+  them like a file, re-reads the sheets and re-matches; only rows that are `ok` now are written.
+- **Only empty cells.** Exact normalized name match by default; partial match is by whole leading
+  words and only without an exact match; a row matching several students, or two rows reaching one
+  cell, is never written. GitHub logins match the `GitHub` column (row 1) case-insensitively.
+- Column: second row (`quiz_column`, dates by value), then the first row by exact text, never for a
+  date-like name (the first row holds lab deadlines).
+- Values: numbers via `format_score` + `USER_ENTERED`; text is written with a leading `'` so it
+  stays text; `=`/`+`/`@` text and xlsx formulas without a computed value are refused.
 
 ## Planned Features (specs)
 
