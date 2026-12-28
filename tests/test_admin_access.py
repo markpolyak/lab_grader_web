@@ -227,6 +227,14 @@ class TestAdminOAuthCallback:
         identity = self.session_of(response)
         assert (identity.login, identity.role, identity.via) == ("alice", "teacher", "github")
 
+    def test_github_sign_in_sets_the_session_start(self, courses_env, oauth_configured):
+        """The queue page renews admin_session for 12 h from the sign-in, GitHub included."""
+        with patch("main._exchange_code_for_username", return_value="alice"):
+            response = self.callback()
+        start = response.cookies.get(main_module.ADMIN_SESSION_START_COOKIE)
+        assert start
+        assert main_module.admin_start_signer.unsign(start.strip('"')) == b"alice"
+
     def test_teacher_of_hidden_course_only(self, courses_env, oauth_configured):
         with patch("main._exchange_code_for_username", return_value="bob"):
             response = self.callback()

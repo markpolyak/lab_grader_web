@@ -28,6 +28,9 @@ services:
       # живут в приватном репозитории, каталог courses/ больше не монтируется.
       - ./courses-cache:/app/courses-cache
       - ./logs:/app/logs  # Persistent logs (survive container restarts)
+      # База очереди на защиту: записи и история должны пережить обновление
+      # образа (docs/DEPLOYMENT.md, раздел «Очередь на защиту: база SQLite»)
+      - queue-data:/app/data
     environment:
       # Credentials and secrets
       CREDENTIALS_FILE: /app/google-credentials/credentials.json
@@ -50,6 +53,10 @@ services:
       FRONTEND_URL: ${FRONTEND_URL:-https://labgrader.markpolyak.ru}
       # Публичный адрес сервиса - из него собирается секретная ссылка /j/{token}
       PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-https://labgrader.markpolyak.ru}
+      # FRONTEND_URL и PUBLIC_BASE_URL - ещё и адреса, с которых очередь на защиту
+      # принимает запросы (заголовок Origin)
+      # Файл SQLite очереди на защиту, лежит на томе queue-data
+      QUEUE_DB_PATH: /app/data/queue.sqlite3
       # Адреса Caddy, которым можно доверять X-Forwarded-For: без этого все
       # студенты приходят с адреса прокси и делят одну корзину лимита запросов
       # (docs/DEPLOYMENT.md, раздел «Ограничение частоты запросов за прокси»)
@@ -73,6 +80,12 @@ services:
 networks:
   caddy-proxy:
     external: true
+
+volumes:
+  # Именованный том при первом создании получает владельца каталога /app/data
+  # из образа (appuser). Не удалять: `docker compose down -v` стирает очередь
+  # и всю её историю
+  queue-data:
 
 # Alternative configuration using environment variable for branch:
 #

@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
-import { Navigate, useNavigate } from "react-router-dom";
+import { Navigate, useLocation, useNavigate } from "react-router-dom";
 import { useTranslation } from "react-i18next";
+import { adminLoginPath } from "./Queue/state";
 
 // Кто вошёл в админку: данные /admin/check-auth (логин, роль, способ входа).
 const AdminHeader = ({ identity }) => {
@@ -62,8 +63,9 @@ const AdminHeader = ({ identity }) => {
 
 const RETRY_MS = 3000;
 
-export const ProtectedRoute = ({ children }) => {
+export const ProtectedRoute = ({ children, returnHere = false }) => {
   const { t } = useTranslation();
+  const location = useLocation();
   // undefined - проверка идёт, null - не вошёл, объект - кто вошёл
   const [identity, setIdentity] = useState(undefined);
   // Сервер не ответил (перезапуск после выкатки, сеть): это не «не вошёл»,
@@ -113,6 +115,8 @@ export const ProtectedRoute = ({ children }) => {
     return <div>{unavailable ? t("adminAuth.serverUnavailable") : t("adminAuth.checking")}</div>;
   }
 
+  // Страница очереди: после входа преподаватель возвращается на неё (?next=).
+  if (!identity && returnHere) return <Navigate to={adminLoginPath(location.pathname + location.search)} replace />;
   if (!identity) return <Navigate to="/admin" replace />;
 
   return (

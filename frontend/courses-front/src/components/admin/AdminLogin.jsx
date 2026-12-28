@@ -3,6 +3,7 @@ import { useNavigate, useSearchParams } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import { Button, StyledInput, Text, TextError } from "./styled";
 import { CourseCardContainer } from "../course-list/styled";
+import { safeAdminNext } from "./Queue/state";
 
 // Вход через GitHub - переход всей страницей, не fetch: браузер уходит на
 // github.com и возвращается через callback backend (docs/MULTI_TEACHER_PLAN.md §4).
@@ -42,7 +43,7 @@ export const AdminLogin = () => {
       });
 
       if (response.ok) {
-        navigate("/admin/courses");
+        navigate(safeAdminNext(searchParams.get("next")));
       } else {
         setError(t("adminAuth.wrongCredentials"));
       }

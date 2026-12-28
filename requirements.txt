@@ -9,4 +9,4 @@ python-dotenv
 itsdangerous
 slowapi
 openpyxl
-
+beautifulsoup4

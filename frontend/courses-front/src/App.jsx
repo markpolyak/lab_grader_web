@@ -12,6 +12,8 @@ import { QuizList } from "./components/admin/QuizList";
 import { QuizProjector } from "./components/admin/QuizProjector";
 import { ScoreImport } from "./components/admin/ScoreImport";
 import { QuizStudent } from "./components/quiz-student";
+import { AdminQueuePage } from "./components/admin/Queue";
+import { DefenseQueue } from "./components/queue";
 
 function App() {
   return (
@@ -60,8 +62,17 @@ function App() {
         />
         {/* Квиз на лекции: студент открывает по QR-коду (docs/QUIZ_PLAN.md §10.1) */}
         <Route path="/q/:code" element={<QuizStudent />} />
+        <Route
+          path="/admin/courses/:courseId/queue"
+          element={
+            <ProtectedRoute returnHere>
+              <AdminQueuePage />
+            </ProtectedRoute>
+          }
+        />
         <Route path="/" element={<CourseListWrapper />} />
         <Route path="/course/:courseId" element={<GroupListWrapper />} />
+        <Route path="/course/:courseId/queue" element={<DefenseQueue />} />
         <Route
           path="/course/:courseId/group/:groupId"
           element={<LabListWrapper />}
